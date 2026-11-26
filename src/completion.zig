@@ -308,6 +308,23 @@ test "scope completion offers macro head params in a body" {
     try testing.expect(contains(result, "x"));
 }
 
+test "scope completion in one macro's body doesn't offer a later macro's params" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var registry = try LishRegistry.init(a);
+    defer registry.deinit();
+
+    // Nothing is typed after the ":" in double's body, so every name in scope is
+    // offered; triple's `y` isn't in scope there.
+    const source = "double x | * : 2 ;\ntriple y | * :y 3 ;";
+    const cursor: u32 = 14;
+    const result = (try collect(source, cursor, &registry, null, .macro, a)) orelse return error.NoResult;
+    try testing.expect(contains(result, "x"));
+    try testing.expect(!contains(result, "y"));
+}
+
 test "suppresses completion inside a string" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

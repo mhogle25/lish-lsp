@@ -124,11 +124,11 @@ fn walkCallable(id: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: 
 /// separating a quoted string from a bare identifier once parsed.
 fn emitLiteral(node: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
     if (node.quote != null) {
-        // Widen the content span by one byte each side to cover the delimiters.
+        // The position already covers the quotes.
         try spans.append(allocator, .{
             .role = .string,
-            .start = node.position.start - 1,
-            .end = node.position.end + 1,
+            .start = node.position.start,
+            .end = node.position.end,
         });
         return;
     }
