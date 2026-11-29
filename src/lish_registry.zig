@@ -101,7 +101,7 @@ fn parseArity(text: []const u8) lish.Param.Arity {
 }
 
 /// Rebuild a `LishType` from the dump's structured JSON (the inverse of
-/// `introspect.writeType`), allocating `one_of`/`literal` payloads in `arena`.
+/// `introspect.TypeEntry`), allocating `one_of`/`literal` payloads in `arena`.
 /// Unrecognized JSON falls back to `.any`.
 fn jsonToLishType(arena: Allocator, value: std.json.Value) Allocator.Error!lish.LishType {
     switch (value) {
