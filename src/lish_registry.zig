@@ -229,7 +229,10 @@ pub const LishRegistry = struct {
             self.allocator,
             json_bytes,
             .{ .ignore_unknown_fields = true },
-        ) catch return error.InvalidVocabulary;
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidVocabulary,
+        };
         defer parsed.deinit();
 
         const arena = self.registry.macroAllocator();

@@ -140,7 +140,10 @@ pub const WorkspaceIndex = struct {
             _ = transient.reset(.retain_capacity);
         }
 
-        for (roots) |root| self.scanRoot(io, gpa, root, &open_uris) catch continue;
+        for (roots) |root| self.scanRoot(io, gpa, root, &open_uris) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => continue,
+        };
     }
 
     /// Walk one root for `.lishmacro` files, skipping files already indexed from
@@ -173,18 +176,24 @@ pub const WorkspaceIndex = struct {
                 .directory => {
                     if (shouldSkipDir(entry.basename)) continue;
                     if (entry.depth() >= MAX_DEPTH) continue;
-                    walker.enter(io, entry) catch continue;
+                    walker.enter(io, entry) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => continue,
+                    };
                 },
                 .file => {
                     defer _ = file_arena.reset(.retain_capacity);
                     if (!std.mem.endsWith(u8, entry.basename, lish.MACRO_EXTENSION)) continue;
 
                     const scratch = file_arena.allocator();
-                    const full_path = std.Io.Dir.path.join(scratch, &.{ root, entry.path }) catch continue;
-                    const file_uri = uri.fromPath(scratch, full_path) catch continue;
+                    const full_path = try std.Io.Dir.path.join(scratch, &.{ root, entry.path });
+                    const file_uri = try uri.fromPath(scratch, full_path);
                     if (open_uris.contains(file_uri)) continue;
-                    const source = entry.dir.readFileAlloc(io, entry.basename, scratch, .limited(lish.MACRO_FILE_MAX_SIZE)) catch continue;
-                    self.indexSource(scratch, file_uri, source) catch continue;
+                    const source = entry.dir.readFileAlloc(io, entry.basename, scratch, .limited(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        else => continue,
+                    };
+                    try self.indexSource(scratch, file_uri, source);
                 },
                 else => {},
             }
@@ -369,4 +378,30 @@ test "build prefers an open document over its on-disk copy" {
 
     try testing.expect(index.lookup("onlyopen") != null);
     try testing.expect(index.lookup("onlyondisk") == null);
+}
+
+test "build never drops a macro file: it indexes it or fails with OutOfMemory" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Big enough that reading it needs fresh memory, not room left in the scan's arena.
+    const filler: [70_000]u8 = @splat('x');
+    try tmp.dir.writeFile(io, .{ .sub_path = "combat.lishmacro", .data = "## " ++ filler ++ "\nstrike x | + :x 1 ;\n" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var store = DocumentStore.init(testing.allocator);
+    defer store.deinit();
+
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var index = WorkspaceIndex.init(testing.allocator);
+        defer index.deinit();
+        var fail_once = lish.fail_once.FailOnceAllocator.init(testing.allocator, fail_index);
+        index.build(io, fail_once.allocator(), &.{root}, &store) catch |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        try testing.expect(index.lookup("strike") != null);
+        if (!fail_once.failed) break;
+    }
 }

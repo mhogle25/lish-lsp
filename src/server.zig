@@ -105,7 +105,7 @@ pub const Server = struct {
     fn ensureRegistry(server: *Server) std.mem.Allocator.Error!*LishRegistry {
         if (server.registry == null) {
             server.registry = try LishRegistry.initChild(server.allocator, try server.ensureShared());
-            server.loadVocabularies(&server.registry.?);
+            try server.loadVocabularies(&server.registry.?);
         }
         return &server.registry.?;
     }
@@ -119,8 +119,8 @@ pub const Server = struct {
 
     /// Merge host vocabulary into `registry` (explicit specs + per-project
     /// `lish.ops.json`). Generic loading lives in `server_core`.
-    fn loadVocabularies(server: *Server, registry: *LishRegistry) void {
-        _ = core.loadVocabularies(
+    fn loadVocabularies(server: *Server, registry: *LishRegistry) std.mem.Allocator.Error!void {
+        _ = try core.loadVocabularies(
             NAME,
             core.PROJECT_VOCABULARY_FILE,
             server.io,
@@ -389,7 +389,13 @@ pub const Server = struct {
     fn targetText(server: *Server, target_uri: []const u8, arena: std.mem.Allocator) !?[]const u8 {
         if (server.documents.get(target_uri)) |doc| return doc.text;
         const path = (try uri_mod.toPath(arena, target_uri)) orelse return null;
-        return std.Io.Dir.cwd().readFileAlloc(server.io, path, arena, .limited(lish.MACRO_FILE_MAX_SIZE)) catch null;
+        return std.Io.Dir.cwd().readFileAlloc(server.io, path, arena, .limited(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => {
+                core.logLine(server.log, "{s}: cannot read '{s}': {s}\n", .{ NAME, path, @errorName(err) });
+                return null;
+            },
+        };
     }
 
     fn handleCompletion(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
@@ -1525,4 +1531,38 @@ test "a write that fails stops the message flow instead of being logged" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.lish","languageId":"lish","version":1,"text":"1"}}}
     , arena.allocator()));
     try std.testing.expectEqualStrings("", log.buffered());
+}
+
+test "targetText reads a file, returns OutOfMemory rather than nothing, and logs a file it can't read" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "combat.lishmacro", .data = "strike x | + :x 1 ;\n" });
+    const path = try tmp.dir.realPathFileAlloc(io, "combat.lishmacro", std.testing.allocator);
+    defer std.testing.allocator.free(path);
+    const target_uri = try uri_mod.fromPath(std.testing.allocator, path);
+    defer std.testing.allocator.free(target_uri);
+
+    var harness: TestServer = undefined;
+    harness.start(std.testing.allocator);
+    defer harness.server.deinit();
+    harness.server.io = io;
+
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var fail_once = lish.fail_once.FailOnceAllocator.init(arena.allocator(), fail_index);
+        const text = harness.server.targetText(target_uri, fail_once.allocator()) catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        try std.testing.expectEqualStrings("strike x | + :x 1 ;\n", text.?);
+        if (!fail_once.failed) break;
+    }
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqual(@as(?[]const u8, null), try harness.server.targetText("file:///no/such/file.lishmacro", arena.allocator()));
+    try std.testing.expectEqualStrings("lish-lsp: cannot read '/no/such/file.lishmacro': FileNotFound\n", harness.log.buffered());
 }

@@ -6,6 +6,7 @@
 //! language specific.
 
 const std = @import("std");
+const lish = @import("lish");
 const protocol = @import("protocol.zig");
 const uri_mod = @import("uri.zig");
 const lish_registry = @import("lish_registry.zig");
@@ -332,7 +333,7 @@ pub fn loadVocabularies(
     registry: *LishRegistry,
     specs: []const []const u8,
     roots: []const []const u8,
-) usize {
+) std.mem.Allocator.Error!usize {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
@@ -340,17 +341,17 @@ pub fn loadVocabularies(
 
     // 1. Explicit setting: a missing path is a misconfiguration worth logging.
     for (specs) |spec| {
-        const path = resolveVocabularyPath(scratch, roots, spec) catch continue orelse {
+        const path = (try resolveVocabularyPath(scratch, roots, spec)) orelse {
             logLine(log, "{s}: cannot resolve vocabulary path '{s}' (no workspace root)\n", .{ name, spec });
             continue;
         };
-        total += mergeVocabularyFile(name, io, log, registry, scratch, path, true);
+        total += try mergeVocabularyFile(name, io, log, registry, scratch, path, true);
     }
 
     // 2. Per-project auto-discovery at each workspace root.
     for (roots) |root| {
-        const path = std.Io.Dir.path.join(scratch, &.{ root, project_file }) catch continue;
-        total += mergeVocabularyFile(name, io, log, registry, scratch, path, false);
+        const path = try std.Io.Dir.path.join(scratch, &.{ root, project_file });
+        total += try mergeVocabularyFile(name, io, log, registry, scratch, path, false);
     }
 
     return total;
@@ -359,14 +360,20 @@ pub fn loadVocabularies(
 /// Read `path` and merge its ops, returning the count merged. A `required` file
 /// (explicit setting) logs on read failure; an optional (auto-discovered) file
 /// that is simply absent is skipped silently. Malformed JSON always logs.
-pub fn mergeVocabularyFile(name: []const u8, io: std.Io, log: *std.Io.Writer, registry: *LishRegistry, scratch: std.mem.Allocator, path: []const u8, required: bool) usize {
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(VOCABULARY_MAX_SIZE)) catch |err| {
-        if (required) logLine(log, "{s}: cannot read vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
-        return 0;
+pub fn mergeVocabularyFile(name: []const u8, io: std.Io, log: *std.Io.Writer, registry: *LishRegistry, scratch: std.mem.Allocator, path: []const u8, required: bool) std.mem.Allocator.Error!usize {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(VOCABULARY_MAX_SIZE)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            if (required) logLine(log, "{s}: cannot read vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
+            return 0;
+        },
     };
-    const merged = registry.loadVocabulary(bytes) catch |err| {
-        logLine(log, "{s}: invalid vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
-        return 0;
+    const merged = registry.loadVocabulary(bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            logLine(log, "{s}: invalid vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
+            return 0;
+        },
     };
     if (merged > 0) logLine(log, "{s}: merged {d} ops from '{s}'\n", .{ name, merged, path });
     return merged;
@@ -474,4 +481,42 @@ test "messages: errors and notifications carry their fields" {
     writer = std.Io.Writer.fixed(&buffer);
     try sendNotification(&writer, std.testing.allocator, "textDocument/publishDiagnostics", lsp.PublishDiagnosticsParams{ .uri = "file:///x.lish", .version = 3, .diagnostics = &.{} });
     try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///x.lish\",\"version\":3,\"diagnostics\":[]}}", try framedBody(writer.buffered()));
+}
+
+test "loadVocabularies returns OutOfMemory instead of skipping a vocabulary" {
+    var registry = try LishRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    var log_buffer: [256]u8 = undefined;
+    var log = std.Io.Writer.fixed(&log_buffer);
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+
+    try std.testing.expectError(error.OutOfMemory, loadVocabularies("test", PROJECT_VOCABULARY_FILE, std.testing.io, &log, failing.allocator(), &registry, &.{"/no/such/vocabulary.json"}, &.{}));
+}
+
+test "mergeVocabularyFile merges a file's ops or fails with OutOfMemory, never a silent zero" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "host.ops.json", .data = "[{\"name\":\"blast\",\"params\":[{\"name\":\"power\"}]}]" });
+    const path = try tmp.dir.realPathFileAlloc(io, "host.ops.json", std.testing.allocator);
+    defer std.testing.allocator.free(path);
+    var log_buffer: [512]u8 = undefined;
+
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var fail_once = lish.fail_once.FailOnceAllocator.init(std.testing.allocator, std.math.maxInt(usize));
+        var registry = try LishRegistry.init(fail_once.allocator());
+        defer registry.deinit();
+        fail_once.fail_index = fail_once.alloc_index + fail_index;
+
+        var log = std.Io.Writer.fixed(&log_buffer);
+        var arena = std.heap.ArenaAllocator.init(fail_once.allocator());
+        defer arena.deinit();
+        const merged = mergeVocabularyFile("test", io, &log, &registry, arena.allocator(), path, true) catch |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        try std.testing.expectEqual(@as(usize, 1), merged);
+        if (!fail_once.failed) break;
+    }
 }
