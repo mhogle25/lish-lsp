@@ -149,6 +149,7 @@ pub const LishRegistry = struct {
 
         try lish.builtins.registerAll(&registry, allocator);
         try lish.random.registerAll(&registry, allocator);
+        try lish.stdlib.register(&registry, allocator);
 
         return .{ .registry = registry, .allocator = allocator };
     }
