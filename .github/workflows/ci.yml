@@ -27,6 +27,10 @@ jobs:
       - name: zig build test
         working-directory: lish-lsp
         run: zig build test
+      # Code is zig fmt output; fail on anything it would reformat.
+      - name: formatted with zig fmt
+        working-directory: lish-lsp
+        run: zig fmt --check src build.zig
       # Keep every tracked text file ASCII-only: no smart quotes, em-dashes,
       # arrows, or emoji. Everything should be typeable on a US keyboard.
       # (-I skips binary files.)

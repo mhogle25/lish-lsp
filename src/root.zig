@@ -39,4 +39,3 @@ test {
     // tests (the bare re-exports above don't reference their test decls).
     @import("std").testing.refAllDecls(@This());
 }
-

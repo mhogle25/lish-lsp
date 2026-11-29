@@ -585,4 +585,3 @@ test "shared registry: a standalone registry has exactly the script child's voca
     var operations = standalone.registry.operationIterator();
     while (operations.next()) |entry| try std.testing.expect(scripts.registry.getOperation(entry.key_ptr.*) != null);
 }
-
