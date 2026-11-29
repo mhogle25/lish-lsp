@@ -141,6 +141,30 @@ fn outOfMemoryOrPanic(registry: *const Registry, err: lish.exec.RegisterOperatio
     };
 }
 
+/// The core ops and the stdlib, frozen, on the heap: the parent of `initChild` and `initConfigChild`.
+pub fn makeShared(allocator: Allocator) Allocator.Error!*Registry {
+    const shared = try allocator.create(Registry);
+    errdefer allocator.destroy(shared);
+    shared.* = Registry.init(allocator);
+    errdefer shared.deinit(allocator);
+
+    lish.repl.registerCoreAndStdlib(shared, allocator) catch |err| return outOfMemoryOrPanic(shared, err);
+    shared.freeze();
+    return shared;
+}
+
+pub fn destroyShared(allocator: Allocator, shared: *Registry) void {
+    shared.deinit(allocator);
+    allocator.destroy(shared);
+}
+
+/// `makeShared` always freezes, so an unfrozen parent is a bug in lish-lsp.
+fn childOf(allocator: Allocator, shared: *const Registry) Registry {
+    return Registry.initChild(allocator, shared) catch |err| switch (err) {
+        error.ParentNotFrozen => std.debug.panic("lish-lsp's shared registry was not frozen", .{}),
+    };
+}
+
 pub const LishRegistry = struct {
     registry: Registry,
     allocator: Allocator,
@@ -149,30 +173,38 @@ pub const LishRegistry = struct {
     /// stable address. Null in the standard variant.
     config: ?*lish.repl.ReplConfig = null,
 
-    /// Build a registry with the standard vocabulary: the builtins, random and the stdlib.
+    /// A standalone registry with lish's script vocabulary.
     pub fn init(allocator: Allocator) Allocator.Error!LishRegistry {
         var registry = Registry.init(allocator);
         errdefer registry.deinit(allocator);
 
-        const standard = &.{ &lish.builtins.registerAll, &lish.random.registerAll, &lish.stdlib.register };
-        lish.loadFragments(&registry, allocator, standard) catch |err| return outOfMemoryOrPanic(&registry, err);
+        const standalone = [_]lish.RegistryFragment{&lish.repl.registerCoreAndStdlib} ++ lish.repl.SCRIPT_FRAGMENTS;
+        lish.loadFragments(&registry, allocator, &standalone) catch |err| return outOfMemoryOrPanic(&registry, err);
 
         return .{ .registry = registry, .allocator = allocator };
     }
 
-    /// Like `init`, plus the REPL config ops, for tooling on a lish config file.
-    pub fn initWithConfigOps(allocator: Allocator) Allocator.Error!LishRegistry {
-        var self = try init(allocator);
-        errdefer self.deinit();
+    /// lish's script vocabulary, as a child of `shared` (from `makeShared`).
+    pub fn initChild(allocator: Allocator, shared: *const Registry) Allocator.Error!LishRegistry {
+        var registry = childOf(allocator, shared);
+        errdefer registry.deinit(allocator);
+
+        lish.loadFragments(&registry, allocator, &lish.repl.SCRIPT_FRAGMENTS) catch |err| return outOfMemoryOrPanic(&registry, err);
+        return .{ .registry = registry, .allocator = allocator };
+    }
+
+    /// lish's config-file vocabulary, as a child of `shared` (from `makeShared`).
+    pub fn initConfigChild(allocator: Allocator, shared: *const Registry) Allocator.Error!LishRegistry {
+        var registry = childOf(allocator, shared);
+        errdefer registry.deinit(allocator);
 
         const config = try allocator.create(lish.repl.ReplConfig);
         errdefer allocator.destroy(config);
         config.* = lish.repl.ReplConfig.init(allocator);
         errdefer config.deinit();
 
-        lish.repl.registerConfigOps(&self.registry, config, allocator) catch |err| return outOfMemoryOrPanic(&self.registry, err);
-        self.config = config;
-        return self;
+        lish.repl.registerConfigOps(&registry, config, allocator) catch |err| return outOfMemoryOrPanic(&registry, err);
+        return .{ .registry = registry, .allocator = allocator, .config = config };
     }
 
     pub fn deinit(self: *LishRegistry) void {
@@ -517,3 +549,40 @@ test "collectMatching classifies a keyword-category op" {
     }
     try std.testing.expect(found_if);
 }
+
+test "shared registry: config files get the config ops and the stdlib but not say or error; scripts get say and random" {
+    const allocator = std.testing.allocator;
+    const shared = try makeShared(allocator);
+    defer destroyShared(allocator, shared);
+    var scripts = try LishRegistry.initChild(allocator, shared);
+    defer scripts.deinit();
+    var config = try LishRegistry.initConfigChild(allocator, shared);
+    defer config.deinit();
+
+    try std.testing.expect(config.registry.getOperation("prompt") != null);
+    try std.testing.expect(config.registry.getMacro("on") != null);
+    try std.testing.expect(config.registry.getMacro("clamp") != null);
+    try std.testing.expect(config.registry.getOperation("say") == null);
+    try std.testing.expect(config.registry.getOperation("error") == null);
+
+    try std.testing.expect(scripts.registry.getOperation("say") != null);
+    try std.testing.expect(scripts.registry.getOperation("?") != null);
+    try std.testing.expect(scripts.registry.getMacro("clamp") != null);
+    try std.testing.expect(scripts.registry.getOperation("prompt") == null);
+}
+
+test "shared registry: a standalone registry has exactly the script child's vocabulary" {
+    const allocator = std.testing.allocator;
+    const shared = try makeShared(allocator);
+    defer destroyShared(allocator, shared);
+    var scripts = try LishRegistry.initChild(allocator, shared);
+    defer scripts.deinit();
+    var standalone = try LishRegistry.init(allocator);
+    defer standalone.deinit();
+
+    try std.testing.expectEqual(standalone.registry.operationCount(), scripts.registry.operationCount());
+    try std.testing.expectEqual(standalone.registry.macroCount(), scripts.registry.macroCount());
+    var operations = standalone.registry.operationIterator();
+    while (operations.next()) |entry| try std.testing.expect(scripts.registry.getOperation(entry.key_ptr.*) != null);
+}
+

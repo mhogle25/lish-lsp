@@ -52,6 +52,8 @@ pub const Server = struct {
     /// disk. Set by `main` after construction; left `undefined` in tests that
     /// never trigger a disk scan (no workspace roots).
     io: std.Io = undefined,
+    /// The core ops and the stdlib, frozen: the parent of both registries below. Lazy.
+    shared: ?*lish.Registry = null,
     /// The standard lish vocabulary, built lazily on first feature use (semantic
     /// tokens or hover) so the lifecycle tests that never request them pay
     /// nothing. Owned here; torn down in `deinit`.
@@ -87,6 +89,7 @@ pub const Server = struct {
         server.documents.deinit();
         if (server.registry) |*registry| registry.deinit();
         if (server.config_registry) |*registry| registry.deinit();
+        if (server.shared) |shared| lish_registry.destroyShared(server.allocator, shared);
         if (server.index) |*index| index.deinit();
         for (server.roots.items) |root| server.allocator.free(root);
         server.roots.deinit(server.allocator);
@@ -99,10 +102,17 @@ pub const Server = struct {
     /// after the standard vocabulary, so host ops behave like builtins.
     fn ensureRegistry(server: *Server) std.mem.Allocator.Error!*LishRegistry {
         if (server.registry == null) {
-            server.registry = try LishRegistry.init(server.allocator);
+            server.registry = try LishRegistry.initChild(server.allocator, try server.ensureShared());
             server.loadVocabularies(&server.registry.?);
         }
         return &server.registry.?;
+    }
+
+    fn ensureShared(server: *Server) std.mem.Allocator.Error!*lish.Registry {
+        if (server.shared) |shared| return shared;
+        const shared = try lish_registry.makeShared(server.allocator);
+        server.shared = shared;
+        return shared;
     }
 
     /// Merge host vocabulary into `registry` (explicit specs + per-project
@@ -124,7 +134,7 @@ pub const Server = struct {
     /// config file, the standard one otherwise. Both are built lazily.
     fn registryFor(server: *Server, uri: []const u8) std.mem.Allocator.Error!*LishRegistry {
         if (!isConfigFile(uri)) return server.ensureRegistry();
-        if (server.config_registry == null) server.config_registry = try LishRegistry.initWithConfigOps(server.allocator);
+        if (server.config_registry == null) server.config_registry = try LishRegistry.initConfigChild(server.allocator, try server.ensureShared());
         return &server.config_registry.?;
     }
 
