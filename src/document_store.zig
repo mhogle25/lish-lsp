@@ -9,7 +9,8 @@ const Allocator = std.mem.Allocator;
 
 pub const Document = struct {
     text: []u8,
-    version: i64,
+    /// Null when the editor sent no version.
+    version: ?i64,
 };
 
 pub const DocumentStore = struct {
@@ -31,7 +32,7 @@ pub const DocumentStore = struct {
 
     /// Insert a document or replace an existing one (didOpen semantics:
     /// the spec treats a second open as an update).
-    pub fn open(store: *DocumentStore, uri: []const u8, text: []const u8, version: i64) !void {
+    pub fn open(store: *DocumentStore, uri: []const u8, text: []const u8, version: ?i64) !void {
         if (store.map.getEntry(uri)) |entry| {
             const new_text = try store.allocator.dupe(u8, text);
             store.allocator.free(entry.value_ptr.text);
@@ -47,7 +48,7 @@ pub const DocumentStore = struct {
     }
 
     /// Replace the text of an already-open document.
-    pub fn replace(store: *DocumentStore, uri: []const u8, text: []const u8, version: i64) !void {
+    pub fn replace(store: *DocumentStore, uri: []const u8, text: []const u8, version: ?i64) !void {
         const entry = store.map.getEntry(uri) orelse return error.DocumentNotFound;
         const new_text = try store.allocator.dupe(u8, text);
         store.allocator.free(entry.value_ptr.text);
@@ -79,16 +80,30 @@ test "open / replace / close round trip" {
 
     const doc = store.get("file:///a.lish").?;
     try std.testing.expectEqualStrings("(+ 1 2)", doc.text);
-    try std.testing.expectEqual(@as(i64, 1), doc.version);
+    try std.testing.expectEqual(@as(?i64, 1), doc.version);
 
     try store.replace("file:///a.lish", "(+ 3 4)", 2);
     const updated = store.get("file:///a.lish").?;
     try std.testing.expectEqualStrings("(+ 3 4)", updated.text);
-    try std.testing.expectEqual(@as(i64, 2), updated.version);
+    try std.testing.expectEqual(@as(?i64, 2), updated.version);
 
     store.close("file:///a.lish");
     try std.testing.expectEqual(@as(usize, 0), store.count());
     try std.testing.expect(store.get("file:///a.lish") == null);
+}
+
+test "a missing version is stored as unknown, not as a number" {
+    var store = DocumentStore.init(std.testing.allocator);
+    defer store.deinit();
+
+    try store.open("file:///a.lish", "first", null);
+    try std.testing.expectEqual(@as(?i64, null), store.get("file:///a.lish").?.version);
+
+    try store.replace("file:///a.lish", "second", 3);
+    try std.testing.expectEqual(@as(?i64, 3), store.get("file:///a.lish").?.version);
+
+    try store.replace("file:///a.lish", "third", null);
+    try std.testing.expectEqual(@as(?i64, null), store.get("file:///a.lish").?.version);
 }
 
 test "open twice replaces text" {
@@ -100,6 +115,7 @@ test "open twice replaces text" {
 
     try std.testing.expectEqual(@as(usize, 1), store.count());
     try std.testing.expectEqualStrings("second", store.get("file:///a.lish").?.text);
+    try std.testing.expectEqual(@as(?i64, 2), store.get("file:///a.lish").?.version);
 }
 
 test "replace on missing document errors" {

@@ -53,7 +53,8 @@ pub const Diagnostic = struct {
 
 pub const PublishDiagnosticsParams = struct {
     uri: []const u8,
-    version: i64,
+    /// Left out when the editor sent no version.
+    version: ?i64,
     diagnostics: []const Diagnostic,
 };
 

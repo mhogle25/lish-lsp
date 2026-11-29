@@ -35,6 +35,7 @@ pub const WorkspaceIndex = workspace_index.WorkspaceIndex;
 pub const State = core.State;
 pub const ErrorCode = core.ErrorCode;
 const stringField = core.stringField;
+const versionField = core.versionField;
 
 pub const Server = struct {
     state: State = .uninitialized,
@@ -517,14 +518,6 @@ fn isConfigFile(uri: []const u8) bool {
     return std.mem.endsWith(u8, uri, "/lish/config.lish");
 }
 
-fn versionField(obj: std.json.ObjectMap) i64 {
-    const v = obj.get("version") orelse return 0;
-    return switch (v) {
-        .integer => |i| i,
-        else => 0,
-    };
-}
-
 /// The first message in `out`, read back with the real framing reader.
 fn firstMessage(arena: std.mem.Allocator, out: []const u8) !std.json.Value {
     var reader = std.Io.Reader.fixed(out);
@@ -871,6 +864,26 @@ test "initialize advertises exactly the capabilities lish-lsp serves" {
     try expectJson("[]", legend.get("tokenModifiers"));
 
     try expectJson("{\"name\":\"lish-lsp\",\"version\":\"0.0.0\"}", result.object.get("serverInfo"));
+}
+
+test "a document opened without a version publishes diagnostics without one" {
+    var out_buf: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buf);
+    var log_buf: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
+    defer server.deinit();
+    server.state = .initialized;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    try server.handle(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///ok.lish","languageId":"lish","text":"(+ 1 2)"}}}
+    , arena.allocator());
+
+    const message = try firstMessage(arena.allocator(), out_writer.buffered());
+    try expectJson("{\"uri\":\"file:///ok.lish\",\"diagnostics\":[]}", message.object.get("params"));
 }
 
 test "initialize advertises semanticTokensProvider" {

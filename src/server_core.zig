@@ -125,6 +125,13 @@ pub fn stringField(obj: std.json.ObjectMap, name: []const u8) ?[]const u8 {
     return v.string;
 }
 
+/// The editor's `version`, or null when it sent none (or sent something other than an integer).
+pub fn versionField(obj: std.json.ObjectMap) ?i64 {
+    const value = obj.get("version") orelse return null;
+    if (value != .integer) return null;
+    return value.integer;
+}
+
 /// Read the `position` object (`{line, character}`) from request params.
 pub fn positionOf(params: ?std.json.Value) ?diagnostics.Position {
     const p = params orelse return null;
@@ -274,6 +281,21 @@ fn framedBody(written: []const u8) ![]const u8 {
     const body = written[header_end + 4 ..];
     try std.testing.expectEqual(length, body.len);
     return body;
+}
+
+test "versionField reads an integer version and reports anything else as unknown" {
+    const cases = [_]struct { json: []const u8, expected: ?i64 }{
+        .{ .json = "{\"version\":3}", .expected = 3 },
+        .{ .json = "{\"version\":0}", .expected = 0 },
+        .{ .json = "{}", .expected = null },
+        .{ .json = "{\"version\":\"3\"}", .expected = null },
+        .{ .json = "{\"version\":null}", .expected = null },
+    };
+    for (cases) |case| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, case.json, .{});
+        defer parsed.deinit();
+        try std.testing.expectEqual(case.expected, versionField(parsed.value.object));
+    }
 }
 
 test "messages: a result is framed with its exact length and parses back, strings included" {
