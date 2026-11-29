@@ -10,13 +10,17 @@ const lish_lsp = @import("lish_lsp");
 const protocol = lish_lsp.protocol;
 const Server = @import("server.zig").Server;
 
+/// Every message is flushed whole by `protocol.writeMessage`.
+const STDOUT_BUFFER_BYTES = 64 * 1024;
+
 pub fn main(init: std.process.Init) !u8 {
     const allocator = init.gpa;
     const io = init.io;
 
     var stdin_buf: [4096]u8 = undefined;
     var stdin_file = std.Io.File.stdin().reader(io, &stdin_buf);
-    var stdout_file = std.Io.File.stdout().writer(io, &.{});
+    var stdout_buf: [STDOUT_BUFFER_BYTES]u8 = undefined;
+    var stdout_file = std.Io.File.stdout().writer(io, &stdout_buf);
     var stderr_file = std.Io.File.stderr().writer(io, &.{});
     const stdin = &stdin_file.interface;
     const stdout = &stdout_file.interface;

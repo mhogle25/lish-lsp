@@ -51,8 +51,14 @@ pub fn readMessage(reader: *std.Io.Reader, allocator: std.mem.Allocator) Error![
     return body;
 }
 
-/// Write one LSP message: framing header + body, then flush.
-pub fn writeMessage(writer: *std.Io.Writer, body: []const u8) Error!void {
+/// Unset optional fields are left out, as LSP expects.
+pub const JSON_OPTIONS: std.json.Stringify.Options = .{ .emit_null_optional_fields = false };
+
+/// Write `message` as one LSP message: its JSON, framed by a Content-Length header.
+/// The JSON is built in memory first, so the header states the length of the exact bytes sent.
+pub fn writeMessage(writer: *std.Io.Writer, allocator: std.mem.Allocator, message: anytype) Error!void {
+    const body = try std.json.Stringify.valueAlloc(allocator, message, JSON_OPTIONS);
+    defer allocator.free(body);
     try writer.print("Content-Length: {d}\r\n\r\n", .{body.len});
     try writer.writeAll(body);
     try writer.flush();
@@ -85,7 +91,7 @@ fn readLine(reader: *std.Io.Reader, buf: []u8) (Error || error{StreamTooLong})![
 test "writeMessage frames body with Content-Length" {
     var out_buf: [256]u8 = undefined;
     var writer = std.Io.Writer.fixed(&out_buf);
-    try writeMessage(&writer, "{\"hello\":\"world\"}");
+    try writeMessage(&writer, std.testing.allocator, .{ .hello = "world" });
     try std.testing.expectEqualStrings(
         "Content-Length: 17\r\n\r\n{\"hello\":\"world\"}",
         writer.buffered(),

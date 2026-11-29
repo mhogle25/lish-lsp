@@ -36,97 +36,71 @@ pub const VOCABULARY_MAX_SIZE = 8 * 1024 * 1024;
 /// Auto-discovered per-project vocabulary file, looked for at each workspace root.
 pub const PROJECT_VOCABULARY_FILE = "lish.ops.json";
 
-// --- JSON-RPC responses ---
+// --- JSON-RPC messages ---
 
-pub fn sendResult(writer: *std.Io.Writer, id: std.json.Value, result_json: []const u8) !void {
-    // Stream the framed response: the result body can be arbitrarily large
-    // (semantic tokens for a big file), so it must never have to fit in a
-    // fixed buffer. Only the tiny request id needs a scratch to measure its
-    // length for the Content-Length header.
-    var id_buf: [256]u8 = undefined;
-    var id_w = std.Io.Writer.fixed(&id_buf);
-    try writeIdValue(&id_w, id);
-    const id_str = id_w.buffered();
+/// A response. Its `result` is always written, even when null, as JSON-RPC requires.
+fn Response(comptime Result: type) type {
+    return struct {
+        id: std.json.Value,
+        result: Result,
 
-    const head = "{\"jsonrpc\":\"2.0\",\"id\":";
-    const mid = ",\"result\":";
-    const len = head.len + id_str.len + mid.len + result_json.len + "}".len;
-
-    try writer.print("Content-Length: {d}\r\n\r\n", .{len});
-    try writer.writeAll(head);
-    try writer.writeAll(id_str);
-    try writer.writeAll(mid);
-    try writer.writeAll(result_json);
-    try writer.writeAll("}");
-    try writer.flush();
-}
-
-pub fn sendError(writer: *std.Io.Writer, id: std.json.Value, code: ErrorCode, message: []const u8) !void {
-    var id_buf: [256]u8 = undefined;
-    var id_w = std.Io.Writer.fixed(&id_buf);
-    try writeIdValue(&id_w, id);
-    const id_str = id_w.buffered();
-
-    var code_buf: [16]u8 = undefined;
-    var code_w = std.Io.Writer.fixed(&code_buf);
-    try code_w.print("{d}", .{@backingInt(code)});
-    const code_str = code_w.buffered();
-
-    // Measure the JSON-escaped message without bounding it by a fixed buffer.
-    var discard_buf: [64]u8 = undefined;
-    var counter = std.Io.Writer.Discarding.init(&discard_buf);
-    try writeJsonString(&counter.writer, message);
-    const escaped_len: usize = @intCast(counter.fullCount());
-
-    const head = "{\"jsonrpc\":\"2.0\",\"id\":";
-    const mid1 = ",\"error\":{\"code\":";
-    const mid2 = ",\"message\":\"";
-    const tail = "\"}}";
-    const len = head.len + id_str.len + mid1.len + code_str.len + mid2.len + escaped_len + tail.len;
-
-    try writer.print("Content-Length: {d}\r\n\r\n", .{len});
-    try writer.writeAll(head);
-    try writer.writeAll(id_str);
-    try writer.writeAll(mid1);
-    try writer.writeAll(code_str);
-    try writer.writeAll(mid2);
-    try writeJsonString(writer, message);
-    try writer.writeAll(tail);
-    try writer.flush();
-}
-
-fn writeIdValue(w: *std.Io.Writer, id: std.json.Value) !void {
-    switch (id) {
-        .string => |s| {
-            try w.writeAll("\"");
-            try writeJsonString(w, s);
-            try w.writeAll("\"");
-        },
-        .integer => |i| try w.print("{d}", .{i}),
-        .number_string => |s| try w.writeAll(s),
-        .null => try w.writeAll("null"),
-        else => try w.writeAll("null"),
-    }
-}
-
-/// Write `s` as the inner bytes of a JSON string literal (no surrounding quotes).
-pub fn writeJsonString(w: *std.Io.Writer, s: []const u8) !void {
-    for (s) |c| {
-        switch (c) {
-            '"' => try w.writeAll("\\\""),
-            '\\' => try w.writeAll("\\\\"),
-            '\n' => try w.writeAll("\\n"),
-            '\r' => try w.writeAll("\\r"),
-            '\t' => try w.writeAll("\\t"),
-            0x08 => try w.writeAll("\\b"),
-            0x0C => try w.writeAll("\\f"),
-            else => if (c < 0x20) {
-                try w.print("\\u{x:0>4}", .{c});
-            } else {
-                try w.writeByte(c);
-            },
+        pub fn jsonStringify(self: @This(), jws: anytype) !void {
+            try jws.beginObject();
+            try jws.objectField("jsonrpc");
+            try jws.write("2.0");
+            try jws.objectField("id");
+            try jws.write(self.id);
+            try jws.objectField("result");
+            try jws.write(self.result);
+            try jws.endObject();
         }
-    }
+    };
+}
+
+fn Notification(comptime Params: type) type {
+    return struct {
+        jsonrpc: []const u8 = "2.0",
+        method: []const u8,
+        params: Params,
+    };
+}
+
+const ErrorResponse = struct {
+    jsonrpc: []const u8 = "2.0",
+    id: std.json.Value,
+    @"error": struct {
+        code: i32,
+        message: []const u8,
+    },
+};
+
+pub fn sendResult(writer: *std.Io.Writer, allocator: std.mem.Allocator, id: std.json.Value, result: anytype) !void {
+    if (comptime isString(@TypeOf(result))) @compileError("sendResult takes a value; a string would be sent as a JSON string");
+    try protocol.writeMessage(writer, allocator, Response(@TypeOf(result)){ .id = id, .result = result });
+}
+
+fn isString(comptime T: type) bool {
+    const pointer = switch (@typeInfo(T)) {
+        .pointer => |pointer| pointer,
+        else => return false,
+    };
+    if (pointer.child == u8) return true;
+    return switch (@typeInfo(pointer.child)) {
+        .array => |array| array.child == u8,
+        else => false,
+    };
+}
+
+pub fn sendNull(writer: *std.Io.Writer, allocator: std.mem.Allocator, id: std.json.Value) !void {
+    try sendResult(writer, allocator, id, @as(?u8, null));
+}
+
+pub fn sendNotification(writer: *std.Io.Writer, allocator: std.mem.Allocator, method: []const u8, params: anytype) !void {
+    try protocol.writeMessage(writer, allocator, Notification(@TypeOf(params)){ .method = method, .params = params });
+}
+
+pub fn sendError(writer: *std.Io.Writer, allocator: std.mem.Allocator, id: std.json.Value, code: ErrorCode, message: []const u8) !void {
+    try protocol.writeMessage(writer, allocator, ErrorResponse{ .id = id, .@"error" = .{ .code = @backingInt(code), .message = message } });
 }
 
 // --- Lifecycle ---
@@ -288,4 +262,62 @@ pub fn resolveVocabularyPath(alloc: std.mem.Allocator, roots: []const []const u8
     if (std.Io.Dir.path.isAbsolute(spec)) return try alloc.dupe(u8, spec);
     if (roots.len == 0) return null;
     return try std.Io.Dir.path.join(alloc, &.{ roots[0], spec });
+}
+
+const lsp = @import("lsp_types.zig");
+
+/// The body of one framed message, checked against its Content-Length.
+fn framedBody(written: []const u8) ![]const u8 {
+    const header_end = std.mem.find(u8, written, "\r\n\r\n") orelse return error.TestNoHeader;
+    const prefix = "Content-Length: ";
+    const length = try std.fmt.parseInt(usize, written[prefix.len..header_end], 10);
+    const body = written[header_end + 4 ..];
+    try std.testing.expectEqual(length, body.len);
+    return body;
+}
+
+test "messages: a result is framed with its exact length and parses back, strings included" {
+    var buffer: [1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    const markdown = "a \x01 \"quoted\" \\ back\nslash";
+    const position: lsp.Position = .{ .line = 0, .character = 1 };
+    try sendResult(&writer, std.testing.allocator, .{ .integer = 7 }, lsp.Hover{ .contents = .{ .value = markdown }, .range = .{ .start = position, .end = position } });
+
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, try framedBody(writer.buffered()), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("2.0", parsed.value.object.get("jsonrpc").?.string);
+    try std.testing.expectEqual(@as(i64, 7), parsed.value.object.get("id").?.integer);
+    const contents = parsed.value.object.get("result").?.object.get("contents").?.object;
+    try std.testing.expectEqualStrings(markdown, contents.get("value").?.string);
+}
+
+test "messages: a null result is written as null, not left out" {
+    var buffer: [256]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try sendNull(&writer, std.testing.allocator, .{ .string = "request-1" });
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":\"request-1\",\"result\":null}", try framedBody(writer.buffered()));
+}
+
+test "messages: unset capabilities are left out" {
+    var buffer: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try sendResult(&writer, std.testing.allocator, .{ .integer = 1 }, lsp.InitializeResult{
+        .capabilities = .{ .hoverProvider = true },
+        .serverInfo = .{ .name = "test", .version = "0" },
+    });
+    try std.testing.expectEqualStrings(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true},\"serverInfo\":{\"name\":\"test\",\"version\":\"0\"}}}",
+        try framedBody(writer.buffered()),
+    );
+}
+
+test "messages: errors and notifications carry their fields" {
+    var buffer: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try sendError(&writer, std.testing.allocator, .null, .method_not_found, "no \"such\" method");
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32601,\"message\":\"no \\\"such\\\" method\"}}", try framedBody(writer.buffered()));
+
+    writer = std.Io.Writer.fixed(&buffer);
+    try sendNotification(&writer, std.testing.allocator, "textDocument/publishDiagnostics", lsp.PublishDiagnosticsParams{ .uri = "file:///x.lish", .version = 3, .diagnostics = &.{} });
+    try std.testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///x.lish\",\"version\":3,\"diagnostics\":[]}}", try framedBody(writer.buffered()));
 }

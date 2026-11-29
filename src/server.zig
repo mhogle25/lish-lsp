@@ -11,7 +11,6 @@ const lish = @import("lish");
 // (src/root.zig), so the library compiles once and folio-lsp shares the exact
 // same code + types. server.zig and main.zig are the only binary-private files.
 const lish_lsp = @import("lish_lsp");
-const protocol = lish_lsp.protocol;
 const document_store = lish_lsp.document_store;
 const diagnostics_mod = lish_lsp.diagnostics;
 const semantic_tokens = lish_lsp.semantic_tokens;
@@ -24,6 +23,7 @@ const workspace_index = lish_lsp.workspace_index;
 const uri_mod = lish_lsp.uri;
 const core = lish_lsp.server_core;
 const feature_encode = lish_lsp.feature_encode;
+const lsp = lish_lsp.lsp_types;
 
 pub const DocumentStore = document_store.DocumentStore;
 pub const Document = document_store.Document;
@@ -35,7 +35,6 @@ pub const WorkspaceIndex = workspace_index.WorkspaceIndex;
 pub const State = core.State;
 pub const ErrorCode = core.ErrorCode;
 const stringField = core.stringField;
-const writeJsonString = core.writeJsonString;
 
 pub const Server = struct {
     state: State = .uninitialized,
@@ -183,7 +182,7 @@ pub const Server = struct {
         } else if (std.mem.eql(u8, method, "shutdown")) {
             const req_id = id orelse return;
             server.state = .shutdown;
-            try server.sendResult(req_id, "null");
+            try server.sendNull(req_id);
         } else if (std.mem.eql(u8, method, "exit")) {
             server.should_exit = true;
             server.exit_was_unclean = server.state != .shutdown;
@@ -280,16 +279,11 @@ pub const Server = struct {
 
         // Build the notification body. We do this in a growable buffer because
         // diagnostic count + message length are unbounded.
-        var body: std.Io.Writer.Allocating = .init(a);
-        const bw = &body.writer;
-
-        try bw.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"");
-        try writeJsonString(bw, uri);
-        try bw.print("\",\"version\":{d},\"diagnostics\":", .{doc.version});
-        try feature_encode.diagnostics(bw, diags.items, line_table, "lish");
-        try bw.writeAll("}}");
-
-        try protocol.writeMessage(server.writer, body.written());
+        try server.sendNotification("textDocument/publishDiagnostics", lsp.PublishDiagnosticsParams{
+            .uri = uri,
+            .version = doc.version,
+            .diagnostics = try feature_encode.diagnostics(a, diags.items, line_table, "lish"),
+        });
     }
 
     fn handleDidClose(server: *Server, params: ?std.json.Value) void {
@@ -316,21 +310,28 @@ pub const Server = struct {
             server.log.flush() catch {};
         };
 
-        var buf: [2048]u8 = undefined;
-        var bw = std.Io.Writer.fixed(&buf);
-        try bw.writeAll("{\"capabilities\":{\"textDocumentSync\":1,\"positionEncoding\":\"utf-16\",\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":[");
-        inline for (semantic_tokens.TOKEN_TYPES, 0..) |name, i| {
-            if (i != 0) try bw.writeByte(',');
-            try bw.print("\"{s}\"", .{name});
-        }
-        // No `triggerCharacters`: in a lisp every call opens with `(`, so making
-        // `(` a trigger would dump the whole vocabulary on every paren and (with
-        // editor autopairs inserting the closing `)`) leaves completion relying
-        // on a stale filtered set that gets cleared. Letting completion fire on
-        // the operator name's first letter (the client's keyword trigger) is both
-        // less noisy and works identically at any nesting depth.
-        try bw.writeAll("],\"tokenModifiers\":[]},\"full\":true},\"hoverProvider\":true,\"definitionProvider\":true,\"completionProvider\":{},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\" \"],\"retriggerCharacters\":[\" \"]}},\"serverInfo\":{\"name\":\"lish-lsp\",\"version\":\"0.0.0\"}}");
-        try server.sendResult(id, bw.buffered());
+        try server.sendResult(id, lsp.InitializeResult{
+            .capabilities = .{
+                .positionEncoding = "utf-16",
+                .semanticTokensProvider = .{
+                    .legend = .{
+                        .tokenTypes = &semantic_tokens.TOKEN_TYPES,
+                        .tokenModifiers = &semantic_tokens.TOKEN_MODIFIERS,
+                    },
+                },
+                .hoverProvider = true,
+                .definitionProvider = true,
+                // No `triggerCharacters`: in a lisp every call opens with `(`, so making
+                // `(` a trigger would dump the whole vocabulary on every paren and (with
+                // editor autopairs inserting the closing `)`) leaves completion relying
+                // on a stale filtered set that gets cleared. Letting completion fire on
+                // the operator name's first letter (the client's keyword trigger) is both
+                // less noisy and works identically at any nesting depth.
+                .completionProvider = .{},
+                .signatureHelpProvider = .{ .triggerCharacters = &.{ "(", " " }, .retriggerCharacters = &.{" "} },
+            },
+            .serverInfo = .{ .name = "lish-lsp", .version = "0.0.0" },
+        });
     }
 
     /// Record the workspace roots from `initialize` params (generic; lives in
@@ -347,15 +348,15 @@ pub const Server = struct {
 
     fn handleSemanticTokensFull(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
         const td = textDocumentOf(params) orelse {
-            try server.sendResult(id, "null");
+            try server.sendNull(id);
             return;
         };
         const uri = stringField(td, "uri") orelse {
-            try server.sendResult(id, "null");
+            try server.sendNull(id);
             return;
         };
         const doc = server.documents.get(uri) orelse {
-            try server.sendResult(id, "null");
+            try server.sendNull(id);
             return;
         };
 
@@ -368,22 +369,14 @@ pub const Server = struct {
         const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
         const data = try semantic_tokens.encode(doc.text, line_table, registry, index, languageOf(uri), a);
 
-        var body: std.Io.Writer.Allocating = .init(a);
-        const bw = &body.writer;
-        try bw.writeAll("{\"data\":[");
-        for (data, 0..) |v, i| {
-            if (i != 0) try bw.writeByte(',');
-            try bw.print("{d}", .{v});
-        }
-        try bw.writeAll("]}");
-        try server.sendResult(id, body.written());
+        try server.sendResult(id, lsp.SemanticTokens{ .data = data });
     }
 
     fn handleHover(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse return server.sendResult(id, "null");
-        const uri = stringField(td, "uri") orelse return server.sendResult(id, "null");
-        const doc = server.documents.get(uri) orelse return server.sendResult(id, "null");
-        const position = core.positionOf(params) orelse return server.sendResult(id, "null");
+        const td = textDocumentOf(params) orelse return server.sendNull(id);
+        const uri = stringField(td, "uri") orelse return server.sendNull(id);
+        const doc = server.documents.get(uri) orelse return server.sendNull(id);
+        const position = core.positionOf(params) orelse return server.sendNull(id);
 
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
@@ -391,25 +384,23 @@ pub const Server = struct {
 
         const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
         const cursor = line_table.byteAt(position.line, position.character);
-        if (cursor >= doc.text.len) return server.sendResult(id, "null");
+        if (cursor >= doc.text.len) return server.sendNull(id);
 
         const registry = try server.registryFor(uri);
         const index = try server.ensureIndex();
         const result = (switch (languageOf(uri)) {
             .expression => try hover_mod.hoverAt(doc.text, cursor, registry, index, a),
             .macro => try hover_mod.hoverAtMacro(doc.text, cursor, registry, index, a),
-        }) orelse return server.sendResult(id, "null");
+        }) orelse return server.sendNull(id);
 
-        var body: std.Io.Writer.Allocating = .init(a);
-        try feature_encode.hover(&body.writer, result.markdown, line_table.position(result.start), line_table.position(result.end));
-        try server.sendResult(id, body.written());
+        try server.sendResult(id, feature_encode.hover(result.markdown, line_table.position(result.start), line_table.position(result.end)));
     }
 
     fn handleDefinition(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse return server.sendResult(id, "null");
-        const uri = stringField(td, "uri") orelse return server.sendResult(id, "null");
-        const doc = server.documents.get(uri) orelse return server.sendResult(id, "null");
-        const position = core.positionOf(params) orelse return server.sendResult(id, "null");
+        const td = textDocumentOf(params) orelse return server.sendNull(id);
+        const uri = stringField(td, "uri") orelse return server.sendNull(id);
+        const doc = server.documents.get(uri) orelse return server.sendNull(id);
+        const position = core.positionOf(params) orelse return server.sendNull(id);
 
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
@@ -417,30 +408,22 @@ pub const Server = struct {
 
         const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
         const cursor = line_table.byteAt(position.line, position.character);
-        if (cursor >= doc.text.len) return server.sendResult(id, "null");
+        if (cursor >= doc.text.len) return server.sendNull(id);
 
         const index = try server.ensureIndex();
         const location = (switch (languageOf(uri)) {
             .expression => try definition_mod.defineExpression(doc.text, cursor, index, a),
             .macro => try definition_mod.defineMacro(doc.text, cursor, uri, index, a),
-        }) orelse return server.sendResult(id, "null");
+        }) orelse return server.sendNull(id);
 
         // The location's byte span is relative to its own document, which may be
         // a different file. Convert it with that document's line structure.
-        const target_text = (try server.targetText(location.uri, a)) orelse return server.sendResult(id, "null");
+        const target_text = (try server.targetText(location.uri, a)) orelse return server.sendNull(id);
         const target_table = try diagnostics_mod.LineTable.build(target_text, a);
         const start = target_table.position(location.start);
         const end = target_table.position(location.end);
 
-        var body: std.Io.Writer.Allocating = .init(a);
-        const bw = &body.writer;
-        try bw.writeAll("{\"uri\":\"");
-        try writeJsonString(bw, location.uri);
-        try bw.print(
-            "\",\"range\":{{\"start\":{{\"line\":{d},\"character\":{d}}},\"end\":{{\"line\":{d},\"character\":{d}}}}}}}",
-            .{ start.line, start.character, end.line, end.character },
-        );
-        try server.sendResult(id, body.written());
+        try server.sendResult(id, lsp.Location{ .uri = location.uri, .range = .{ .start = start, .end = end } });
     }
 
     /// The text of the document a definition lives in: the open buffer if we have
@@ -453,10 +436,10 @@ pub const Server = struct {
     }
 
     fn handleCompletion(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse return server.sendResult(id, "[]");
-        const uri = stringField(td, "uri") orelse return server.sendResult(id, "[]");
-        const doc = server.documents.get(uri) orelse return server.sendResult(id, "[]");
-        const position = core.positionOf(params) orelse return server.sendResult(id, "[]");
+        const td = textDocumentOf(params) orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
+        const uri = stringField(td, "uri") orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
+        const doc = server.documents.get(uri) orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
+        const position = core.positionOf(params) orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
 
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
@@ -464,25 +447,23 @@ pub const Server = struct {
 
         const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
         const cursor = line_table.byteAt(position.line, position.character);
-        if (cursor > doc.text.len) return server.sendResult(id, "[]");
+        if (cursor > doc.text.len) return server.sendResult(id, &[_]lsp.CompletionItem{});
 
         const registry = try server.registryFor(uri);
         const index = try server.ensureIndex();
         const result = (try completion_mod.collect(doc.text, cursor, registry, index, languageOf(uri), a)) orelse
-            return server.sendResult(id, "[]");
+            return server.sendResult(id, &[_]lsp.CompletionItem{});
 
         // The replaced word runs from where it begins to the cursor; the same
         // edit range applies to every item.
-        var body: std.Io.Writer.Allocating = .init(a);
-        try feature_encode.completionList(&body.writer, result.items, line_table.position(result.replace_start), line_table.position(cursor));
-        try server.sendResult(id, body.written());
+        try server.sendResult(id, try feature_encode.completionList(a, result.items, line_table.position(result.replace_start), line_table.position(cursor)));
     }
 
     fn handleSignatureHelp(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse return server.sendResult(id, "null");
-        const uri = stringField(td, "uri") orelse return server.sendResult(id, "null");
-        const doc = server.documents.get(uri) orelse return server.sendResult(id, "null");
-        const position = core.positionOf(params) orelse return server.sendResult(id, "null");
+        const td = textDocumentOf(params) orelse return server.sendNull(id);
+        const uri = stringField(td, "uri") orelse return server.sendNull(id);
+        const doc = server.documents.get(uri) orelse return server.sendNull(id);
+        const position = core.positionOf(params) orelse return server.sendNull(id);
 
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
@@ -490,25 +471,29 @@ pub const Server = struct {
 
         const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
         const cursor = line_table.byteAt(position.line, position.character);
-        if (cursor > doc.text.len) return server.sendResult(id, "null");
+        if (cursor > doc.text.len) return server.sendNull(id);
 
         const registry = try server.registryFor(uri);
         const help = (try signature_help_mod.at(doc.text, cursor, registry, languageOf(uri), a)) orelse
-            return server.sendResult(id, "null");
+            return server.sendNull(id);
 
-        var body: std.Io.Writer.Allocating = .init(a);
-        try feature_encode.signatureHelp(&body.writer, help);
-        try server.sendResult(id, body.written());
+        try server.sendResult(id, try feature_encode.signatureHelp(a, help));
     }
 
-    /// Emit a success response: `{"jsonrpc":"2.0","id":<id>,"result":<result_json>}`.
-    /// `result_json` is a raw JSON fragment (e.g. `"null"` or an object literal).
-    fn sendResult(server: *Server, id: std.json.Value, result_json: []const u8) !void {
-        return core.sendResult(server.writer, id, result_json);
+    fn sendResult(server: *Server, id: std.json.Value, result: anytype) !void {
+        return core.sendResult(server.writer, server.allocator, id, result);
+    }
+
+    fn sendNull(server: *Server, id: std.json.Value) !void {
+        return core.sendNull(server.writer, server.allocator, id);
+    }
+
+    fn sendNotification(server: *Server, method: []const u8, params: anytype) !void {
+        return core.sendNotification(server.writer, server.allocator, method, params);
     }
 
     fn sendError(server: *Server, id: std.json.Value, code: ErrorCode, message: []const u8) !void {
-        return core.sendError(server.writer, id, code, message);
+        return core.sendError(server.writer, server.allocator, id, code, message);
     }
 };
 
@@ -538,6 +523,21 @@ fn versionField(obj: std.json.ObjectMap) i64 {
         .integer => |i| i,
         else => 0,
     };
+}
+
+/// The first message in `out`, read back with the real framing reader.
+fn firstMessage(arena: std.mem.Allocator, out: []const u8) !std.json.Value {
+    var reader = std.Io.Reader.fixed(out);
+    const body = try lish_lsp.protocol.readMessage(&reader, arena);
+    return std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{});
+}
+
+fn expectJson(expected: []const u8, value: ?std.json.Value) !void {
+    const present = value orelse return error.TestExpectedField;
+    var buffer: [1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try std.json.Stringify.value(present, .{}, &writer);
+    try std.testing.expectEqualStrings(expected, writer.buffered());
 }
 
 test "initialize transitions state and emits capabilities" {
@@ -780,12 +780,12 @@ test "didOpen on valid source emits empty diagnostics" {
     defer arena.deinit();
 
     try server.handle(
-        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///ok.lish","languageId":"lish","version":1,"text":"(+ 1 2)"}}}
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///ok.lish","languageId":"lish","version":7,"text":"(+ 1 2)"}}}
     , arena.allocator());
 
-    const out = out_writer.buffered();
-    try std.testing.expect(std.mem.find(u8, out, "publishDiagnostics") != null);
-    try std.testing.expect(std.mem.find(u8, out, "\"diagnostics\":[]") != null);
+    const message = try firstMessage(arena.allocator(), out_writer.buffered());
+    try expectJson("\"textDocument/publishDiagnostics\"", message.object.get("method"));
+    try expectJson("{\"uri\":\"file:///ok.lish\",\"version\":7,\"diagnostics\":[]}", message.object.get("params"));
 }
 
 test "semanticTokens/full returns encoded data" {
@@ -836,6 +836,41 @@ test "semanticTokens/full on unknown document returns null" {
     const out = out_writer.buffered();
     try std.testing.expect(std.mem.find(u8, out, "\"id\":6") != null);
     try std.testing.expect(std.mem.find(u8, out, "\"result\":null") != null);
+}
+
+test "initialize advertises exactly the capabilities lish-lsp serves" {
+    var out_buf: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buf);
+    var log_buf: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
+    defer server.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", a);
+    const result = (try firstMessage(a, out_writer.buffered())).object.get("result") orelse return error.TestExpectedField;
+    const capabilities = (result.object.get("capabilities") orelse return error.TestExpectedField).object;
+
+    try std.testing.expectEqual(@as(usize, 7), capabilities.count());
+    try expectJson("1", capabilities.get("textDocumentSync"));
+    try expectJson("\"utf-16\"", capabilities.get("positionEncoding"));
+    try expectJson("true", capabilities.get("hoverProvider"));
+    try expectJson("true", capabilities.get("definitionProvider"));
+    try expectJson("{}", capabilities.get("completionProvider"));
+    try expectJson("{\"triggerCharacters\":[\"(\",\" \"],\"retriggerCharacters\":[\" \"]}", capabilities.get("signatureHelpProvider"));
+
+    const semantic = (capabilities.get("semanticTokensProvider") orelse return error.TestExpectedField).object;
+    try expectJson("true", semantic.get("full"));
+    const legend = (semantic.get("legend") orelse return error.TestExpectedField).object;
+    const token_types = (legend.get("tokenTypes") orelse return error.TestExpectedField).array.items;
+    try std.testing.expectEqual(semantic_tokens.TOKEN_TYPES.len, token_types.len);
+    for (semantic_tokens.TOKEN_TYPES, token_types) |expected, sent| try std.testing.expectEqualStrings(expected, sent.string);
+    try expectJson("[]", legend.get("tokenModifiers"));
+
+    try expectJson("{\"name\":\"lish-lsp\",\"version\":\"0.0.0\"}", result.object.get("serverInfo"));
 }
 
 test "initialize advertises semanticTokensProvider" {

@@ -32,6 +32,7 @@ pub const semantic_tokens = @import("semantic_tokens.zig");
 pub const diagnostics = @import("diagnostics.zig");
 pub const workspace_index = @import("workspace_index.zig");
 pub const feature_encode = @import("feature_encode.zig");
+pub const lsp_types = @import("lsp_types.zig");
 
 test {
     // Pull every library module's test blocks into the lib test binary. Without
