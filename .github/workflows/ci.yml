@@ -9,6 +9,7 @@ jobs:
   test:
     name: lish-lsp
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # lish-lsp's build.zig.zon pins `.lish = .path "../lish"`, so lish
       # must sit beside it. Tests against lish's main branch.
