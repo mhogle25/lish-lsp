@@ -36,6 +36,50 @@ pub const VOCABULARY_MAX_SIZE = 8 * 1024 * 1024;
 /// Auto-discovered per-project vocabulary file, looked for at each workspace root.
 pub const PROJECT_VOCABULARY_FILE = "lish.ops.json";
 
+/// An error reply is built here first, so it can still be sent when memory has run out.
+const ERROR_REPLY_BUFFER_BYTES = 1024;
+
+/// The LSP methods the servers know; each server answers the ones it doesn't serve with method_not_found.
+pub const Method = enum {
+    initialize,
+    initialized,
+    shutdown,
+    exit,
+    did_open,
+    did_change,
+    did_close,
+    semantic_tokens_full,
+    hover,
+    definition,
+    completion,
+    signature_help,
+    references,
+    document_symbol,
+    rename,
+
+    pub fn fromName(name: []const u8) ?Method {
+        return METHOD_NAMES.get(name);
+    }
+};
+
+const METHOD_NAMES = std.StaticStringMap(Method).initComptime(.{
+    .{ "initialize", .initialize },
+    .{ "initialized", .initialized },
+    .{ "shutdown", .shutdown },
+    .{ "exit", .exit },
+    .{ "textDocument/didOpen", .did_open },
+    .{ "textDocument/didChange", .did_change },
+    .{ "textDocument/didClose", .did_close },
+    .{ "textDocument/semanticTokens/full", .semantic_tokens_full },
+    .{ "textDocument/hover", .hover },
+    .{ "textDocument/definition", .definition },
+    .{ "textDocument/completion", .completion },
+    .{ "textDocument/signatureHelp", .signature_help },
+    .{ "textDocument/references", .references },
+    .{ "textDocument/documentSymbol", .document_symbol },
+    .{ "textDocument/rename", .rename },
+});
+
 // --- JSON-RPC messages ---
 
 /// A response. Its `result` is always written, even when null, as JSON-RPC requires.
@@ -100,20 +144,109 @@ pub fn sendNotification(writer: *std.Io.Writer, allocator: std.mem.Allocator, me
 }
 
 pub fn sendError(writer: *std.Io.Writer, allocator: std.mem.Allocator, id: std.json.Value, code: ErrorCode, message: []const u8) !void {
-    try protocol.writeMessage(writer, allocator, ErrorResponse{ .id = id, .@"error" = .{ .code = @backingInt(code), .message = message } });
+    const reply = ErrorResponse{ .id = id, .@"error" = .{ .code = @backingInt(code), .message = message } };
+    writeErrorReply(writer, reply) catch |err| switch (err) {
+        error.OutOfMemory => return protocol.writeMessage(writer, allocator, reply),
+        else => return err,
+    };
+}
+
+/// Out of line, so the reply buffer is on the stack only while an error is being sent.
+noinline fn writeErrorReply(writer: *std.Io.Writer, reply: ErrorResponse) protocol.Error!void {
+    var buffer: [ERROR_REPLY_BUFFER_BYTES]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    return protocol.writeMessage(writer, fixed.allocator(), reply);
+}
+
+/// The log is the last place left to report anything, so a failed log write is dropped here and nowhere else.
+pub fn logLine(writer: *std.Io.Writer, comptime format: []const u8, args: anytype) void {
+    writeLogLine(writer, format, args) catch {};
+}
+
+fn writeLogLine(writer: *std.Io.Writer, comptime format: []const u8, args: anytype) std.Io.Writer.Error!void {
+    try writer.print(format, args);
+    try writer.flush();
+}
+
+/// Read and handle messages until `exit` or the end of input. Errors that leave the stream unreadable are returned.
+pub fn serve(server: anytype, input: *std.Io.Reader) !void {
+    var arena = std.heap.ArenaAllocator.init(server.allocator);
+    defer arena.deinit();
+
+    while (!server.should_exit) {
+        defer _ = arena.reset(.retain_capacity);
+
+        const body = protocol.readMessage(input, arena.allocator()) catch |err| switch (err) {
+            error.EndOfStream => return,
+            error.BodyTooLarge => {
+                logLine(server.log, "{s}: skipped a message larger than {d} bytes\n", .{ serverName(server), protocol.MAX_BODY_BYTES });
+                try sendError(server.writer, server.allocator, .null, .invalid_request, "message larger than the size limit");
+                continue;
+            },
+            else => return err,
+        };
+        try handleMessage(server, body, arena.allocator());
+    }
+}
+
+/// Answers bad JSON, an invalid message, a refused or unknown method and a failed request; logs a failed notification.
+pub fn handleMessage(server: anytype, body: []const u8, arena: std.mem.Allocator) !void {
+    const root = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return sendError(server.writer, server.allocator, .null, .parse_error, "message is not valid JSON"),
+    };
+    const message = switch (root) {
+        .object => |object| object,
+        else => return sendError(server.writer, server.allocator, .null, .invalid_request, "message is not a JSON object"),
+    };
+
+    const id = message.get("id");
+    const method_name = switch (message.get("method") orelse .null) {
+        .string => |name| name,
+        else => {
+            if (isClientReply(message)) return;
+            return sendError(server.writer, server.allocator, id orelse .null, .invalid_request, "message has no method");
+        },
+    };
+
+    const method = Method.fromName(method_name);
+    if (lifecycleReject(server.state, method)) |rejection| {
+        const request_id = id orelse return;
+        return sendError(server.writer, server.allocator, request_id, rejection.code, rejection.message);
+    }
+    const known = method orelse {
+        const request_id = id orelse return;
+        return sendError(server.writer, server.allocator, request_id, .method_not_found, "method not supported");
+    };
+
+    server.dispatch(known, id, message.get("params")) catch |err| {
+        if (err == error.WriteFailed) return err;
+        const request_id = id orelse return logLine(server.log, "{s}: {s} failed: {s}\n", .{ serverName(server), method_name, @errorName(err) });
+        return sendError(server.writer, server.allocator, request_id, .internal_error, @errorName(err));
+    };
+}
+
+fn isClientReply(message: std.json.ObjectMap) bool {
+    return message.get("result") != null or message.get("error") != null;
+}
+
+fn serverName(server: anytype) []const u8 {
+    return @TypeOf(server.*).NAME;
 }
 
 // --- Lifecycle ---
 
 pub const Reject = struct { code: ErrorCode, message: []const u8 };
 
-/// LSP lifecycle gating (uninitialized -> initialized -> shutdown). Returns the
-/// rejection (code + message) if `method` may not run in `state`, else null.
-pub fn lifecycleReject(state: State, method: []const u8) ?Reject {
-    if (state == .uninitialized and !std.mem.eql(u8, method, "initialize") and !std.mem.eql(u8, method, "exit"))
-        return .{ .code = .server_not_initialized, .message = "server not initialized" };
-    if (state == .shutdown and !std.mem.eql(u8, method, "exit"))
-        return .{ .code = .invalid_request, .message = "server has shut down" };
+/// LSP lifecycle gating (uninitialized -> initialized -> shutdown). An unknown method is null.
+pub fn lifecycleReject(state: State, method: ?Method) ?Reject {
+    switch (state) {
+        .uninitialized => if (method != Method.initialize and method != Method.exit)
+            return .{ .code = .server_not_initialized, .message = "server not initialized" },
+        .initialized => {},
+        .shutdown => if (method != Method.exit)
+            return .{ .code = .invalid_request, .message = "server has shut down" },
+    }
     return null;
 }
 
@@ -208,7 +341,7 @@ pub fn loadVocabularies(
     // 1. Explicit setting: a missing path is a misconfiguration worth logging.
     for (specs) |spec| {
         const path = resolveVocabularyPath(scratch, roots, spec) catch continue orelse {
-            log.print("{s}: cannot resolve vocabulary path '{s}' (no workspace root)\n", .{ name, spec }) catch {};
+            logLine(log, "{s}: cannot resolve vocabulary path '{s}' (no workspace root)\n", .{ name, spec });
             continue;
         };
         total += mergeVocabularyFile(name, io, log, registry, scratch, path, true);
@@ -220,7 +353,6 @@ pub fn loadVocabularies(
         total += mergeVocabularyFile(name, io, log, registry, scratch, path, false);
     }
 
-    log.flush() catch {};
     return total;
 }
 
@@ -229,14 +361,14 @@ pub fn loadVocabularies(
 /// that is simply absent is skipped silently. Malformed JSON always logs.
 pub fn mergeVocabularyFile(name: []const u8, io: std.Io, log: *std.Io.Writer, registry: *LishRegistry, scratch: std.mem.Allocator, path: []const u8, required: bool) usize {
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(VOCABULARY_MAX_SIZE)) catch |err| {
-        if (required) log.print("{s}: cannot read vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) }) catch {};
+        if (required) logLine(log, "{s}: cannot read vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
         return 0;
     };
     const merged = registry.loadVocabulary(bytes) catch |err| {
-        log.print("{s}: invalid vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) }) catch {};
+        logLine(log, "{s}: invalid vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
         return 0;
     };
-    if (merged > 0) log.print("{s}: merged {d} ops from '{s}'\n", .{ name, merged, path }) catch {};
+    if (merged > 0) logLine(log, "{s}: merged {d} ops from '{s}'\n", .{ name, merged, path });
     return merged;
 }
 

@@ -23,7 +23,8 @@ pub const Error = error{
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Read one LSP message from `reader` and return its body as a freshly
-/// allocated slice owned by `allocator`. Headers are consumed and discarded.
+/// allocated slice owned by `allocator`. Headers are consumed and discarded. An oversized
+/// body is read past before `BodyTooLarge` returns, so the next message can still be read.
 pub fn readMessage(reader: *std.Io.Reader, allocator: std.mem.Allocator) Error![]u8 {
     var content_length: ?usize = null;
 
@@ -44,7 +45,10 @@ pub fn readMessage(reader: *std.Io.Reader, allocator: std.mem.Allocator) Error![
     }
 
     const len = content_length orelse return error.MissingContentLength;
-    if (len > MAX_BODY_BYTES) return error.BodyTooLarge;
+    if (len > MAX_BODY_BYTES) {
+        try reader.discardAll(len);
+        return error.BodyTooLarge;
+    }
 
     const body = try allocator.alloc(u8, len);
     try reader.readSliceAll(body);
@@ -130,4 +134,23 @@ test "readMessage signals EOF on empty stream" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectError(error.EndOfStream, readMessage(&reader, arena.allocator()));
+}
+
+test "an oversized message is read past, so the next one still reads" {
+    const oversized = MAX_BODY_BYTES + 1;
+    const header = try std.fmt.allocPrint(std.testing.allocator, "Content-Length: {d}\r\n\r\n", .{oversized});
+    defer std.testing.allocator.free(header);
+    const next = "Content-Length: 2\r\n\r\n{}";
+
+    const input = try std.testing.allocator.alloc(u8, header.len + oversized + next.len);
+    defer std.testing.allocator.free(input);
+    @memcpy(input[0..header.len], header);
+    @memset(input[header.len .. header.len + oversized], 'x');
+    @memcpy(input[header.len + oversized ..], next);
+
+    var reader = std.Io.Reader.fixed(input);
+    try std.testing.expectError(error.BodyTooLarge, readMessage(&reader, std.testing.allocator));
+    const body = try readMessage(&reader, std.testing.allocator);
+    defer std.testing.allocator.free(body);
+    try std.testing.expectEqualStrings("{}", body);
 }

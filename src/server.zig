@@ -38,6 +38,8 @@ const stringField = core.stringField;
 const versionField = core.versionField;
 
 pub const Server = struct {
+    pub const NAME = "lish-lsp";
+
     state: State = .uninitialized,
     /// Set true when the server should exit cleanly (received `exit` after `shutdown`).
     should_exit: bool = false,
@@ -119,7 +121,7 @@ pub const Server = struct {
     /// `lish.ops.json`). Generic loading lives in `server_core`.
     fn loadVocabularies(server: *Server, registry: *LishRegistry) void {
         _ = core.loadVocabularies(
-            "lish-lsp",
+            NAME,
             core.PROJECT_VOCABULARY_FILE,
             server.io,
             server.log,
@@ -151,72 +153,32 @@ pub const Server = struct {
         return index;
     }
 
-    /// Parse and dispatch one LSP message. `body` is the JSON payload (no framing).
-    /// `arena` is reset by the caller between calls.
     pub fn handle(server: *Server, body: []const u8, arena: std.mem.Allocator) !void {
-        const root = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch |err| {
-            server.log.print("lish-lsp: parse error: {s}\n", .{@errorName(err)}) catch {};
-            server.log.flush() catch {};
-            return; // notifications can't be answered with errors and we can't recover the id
-        };
-
-        if (root != .object) return;
-        const method_val = root.object.get("method") orelse return;
-        if (method_val != .string) return;
-        const method = method_val.string;
-        const id = root.object.get("id"); // null for notifications
-
-        return server.dispatch(method, id, root.object.get("params"));
+        return core.handleMessage(server, body, arena);
     }
 
-    fn dispatch(server: *Server, method: []const u8, id: ?std.json.Value, params: ?std.json.Value) !void {
-        if (core.lifecycleReject(server.state, method)) |rej| {
-            if (id) |req_id| try server.sendError(req_id, rej.code, rej.message);
-            return;
-        }
-
-        if (std.mem.eql(u8, method, "initialize")) {
-            const req_id = id orelse return; // initialize must be a request
-            try server.handleInitialize(req_id, params);
-        } else if (std.mem.eql(u8, method, "initialized")) {
-            // Notification: no response. State already moved on the initialize response.
-        } else if (std.mem.eql(u8, method, "shutdown")) {
-            const req_id = id orelse return;
-            server.state = .shutdown;
-            try server.sendNull(req_id);
-        } else if (std.mem.eql(u8, method, "exit")) {
-            server.should_exit = true;
-            server.exit_was_unclean = server.state != .shutdown;
-        } else if (std.mem.eql(u8, method, "textDocument/didOpen")) {
-            server.handleDidOpen(params) catch |err| {
-                server.log.print("lish-lsp: didOpen failed: {s}\n", .{@errorName(err)}) catch {};
-                server.log.flush() catch {};
-            };
-        } else if (std.mem.eql(u8, method, "textDocument/didChange")) {
-            server.handleDidChange(params) catch |err| {
-                server.log.print("lish-lsp: didChange failed: {s}\n", .{@errorName(err)}) catch {};
-                server.log.flush() catch {};
-            };
-        } else if (std.mem.eql(u8, method, "textDocument/didClose")) {
-            server.handleDidClose(params);
-        } else if (std.mem.eql(u8, method, "textDocument/semanticTokens/full")) {
-            const req_id = id orelse return;
-            try server.handleSemanticTokensFull(req_id, params);
-        } else if (std.mem.eql(u8, method, "textDocument/hover")) {
-            const req_id = id orelse return;
-            try server.handleHover(req_id, params);
-        } else if (std.mem.eql(u8, method, "textDocument/definition")) {
-            const req_id = id orelse return;
-            try server.handleDefinition(req_id, params);
-        } else if (std.mem.eql(u8, method, "textDocument/completion")) {
-            const req_id = id orelse return;
-            try server.handleCompletion(req_id, params);
-        } else if (std.mem.eql(u8, method, "textDocument/signatureHelp")) {
-            const req_id = id orelse return;
-            try server.handleSignatureHelp(req_id, params);
-        } else {
-            // Unknown method. Per spec, requests get an error; notifications silently ignored.
-            if (id) |req_id| try server.sendError(req_id, .method_not_found, "method not supported");
+    pub fn dispatch(server: *Server, method: core.Method, id: ?std.json.Value, params: ?std.json.Value) !void {
+        switch (method) {
+            .initialize => try server.handleInitialize(id orelse return, params),
+            .initialized => {},
+            .shutdown => {
+                const request_id = id orelse return;
+                server.state = .shutdown;
+                try server.sendNull(request_id);
+            },
+            .exit => {
+                server.should_exit = true;
+                server.exit_was_unclean = server.state != .shutdown;
+            },
+            .did_open => try server.handleDidOpen(params),
+            .did_change => try server.handleDidChange(params),
+            .did_close => server.handleDidClose(params),
+            .semantic_tokens_full => try server.handleSemanticTokensFull(id orelse return, params),
+            .hover => try server.handleHover(id orelse return, params),
+            .definition => try server.handleDefinition(id orelse return, params),
+            .completion => try server.handleCompletion(id orelse return, params),
+            .signature_help => try server.handleSignatureHelp(id orelse return, params),
+            .references, .document_symbol, .rename => try server.sendError(id orelse return, .method_not_found, "method not supported"),
         }
     }
 
@@ -301,15 +263,9 @@ pub const Server = struct {
     }
 
     fn handleInitialize(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
+        try server.collectRoots(params);
+        try server.collectVocabularySpecs(params);
         server.state = .initialized;
-        server.collectRoots(params) catch |err| {
-            server.log.print("lish-lsp: collectRoots failed: {s}\n", .{@errorName(err)}) catch {};
-            server.log.flush() catch {};
-        };
-        server.collectVocabularySpecs(params) catch |err| {
-            server.log.print("lish-lsp: collectVocabularySpecs failed: {s}\n", .{@errorName(err)}) catch {};
-            server.log.flush() catch {};
-        };
 
         try server.sendResult(id, lsp.InitializeResult{
             .capabilities = .{
@@ -1395,4 +1351,178 @@ test "didChange on unknown document logs but does not crash" {
 
     try std.testing.expectEqual(@as(usize, 0), out_writer.buffered().len);
     try std.testing.expect(std.mem.find(u8, log_writer.buffered(), "DocumentNotFound") != null);
+}
+
+const TestServer = struct {
+    out_buffer: [4096]u8,
+    log_buffer: [1024]u8,
+    out: std.Io.Writer,
+    log: std.Io.Writer,
+    server: Server,
+
+    fn start(self: *TestServer, allocator: std.mem.Allocator) void {
+        self.out = std.Io.Writer.fixed(&self.out_buffer);
+        self.log = std.Io.Writer.fixed(&self.log_buffer);
+        self.server = Server.init(allocator, &self.out, &self.log);
+    }
+};
+
+test "a message that isn't JSON gets a parse error with id null" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var harness: TestServer = undefined;
+    harness.start(std.testing.allocator);
+    defer harness.server.deinit();
+
+    try harness.server.handle("{not json", arena.allocator());
+    const message = try firstMessage(arena.allocator(), harness.out.buffered());
+    try expectJson("null", message.object.get("id"));
+    try expectJson("{\"code\":-32700,\"message\":\"message is not valid JSON\"}", message.object.get("error"));
+}
+
+test "a message that isn't an object, or has no method, gets invalid_request" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var harness: TestServer = undefined;
+    harness.start(std.testing.allocator);
+    defer harness.server.deinit();
+
+    try harness.server.handle("[1, 2]", arena.allocator());
+    const not_object = try firstMessage(arena.allocator(), harness.out.buffered());
+    try expectJson("null", not_object.object.get("id"));
+    try expectJson("{\"code\":-32600,\"message\":\"message is not a JSON object\"}", not_object.object.get("error"));
+
+    harness.out = std.Io.Writer.fixed(&harness.out_buffer);
+    try harness.server.handle("{\"jsonrpc\":\"2.0\",\"id\":4}", arena.allocator());
+    const no_method = try firstMessage(arena.allocator(), harness.out.buffered());
+    try expectJson("4", no_method.object.get("id"));
+    try expectJson("{\"code\":-32600,\"message\":\"message has no method\"}", no_method.object.get("error"));
+}
+
+test "a reply from the client gets no answer" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var harness: TestServer = undefined;
+    harness.start(std.testing.allocator);
+    defer harness.server.deinit();
+
+    try harness.server.handle("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":null}", arena.allocator());
+    try harness.server.handle("{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":1,\"message\":\"x\"}}", arena.allocator());
+    try std.testing.expectEqualStrings("", harness.out.buffered());
+}
+
+test "a request whose handler fails is answered with internal_error, even out of memory" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var harness: TestServer = undefined;
+    harness.start(failing.allocator());
+    defer harness.server.deinit();
+
+    try harness.server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", arena.allocator());
+    harness.out = std.Io.Writer.fixed(&harness.out_buffer);
+    failing.fail_index = failing.alloc_index;
+
+    try harness.server.handle(
+        \\{"jsonrpc":"2.0","id":9,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///none.lish"},"position":{"line":0,"character":0}}}
+    , arena.allocator());
+    const message = try firstMessage(arena.allocator(), harness.out.buffered());
+    try expectJson("9", message.object.get("id"));
+    try expectJson("{\"code\":-32603,\"message\":\"OutOfMemory\"}", message.object.get("error"));
+}
+
+test "a notification whose handler fails is logged, with no reply" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var harness: TestServer = undefined;
+    harness.start(failing.allocator());
+    defer harness.server.deinit();
+    harness.server.state = .initialized;
+    failing.fail_index = failing.alloc_index;
+
+    try harness.server.handle(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.lish","languageId":"lish","version":1,"text":"1"}}}
+    , arena.allocator());
+    try std.testing.expectEqualStrings("", harness.out.buffered());
+    try std.testing.expectEqualStrings("lish-lsp: textDocument/didOpen failed: OutOfMemory\n", harness.log.buffered());
+}
+
+test "initialize that can't record its workspace answers internal_error and stays uninitialized" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var harness: TestServer = undefined;
+    harness.start(failing.allocator());
+    defer harness.server.deinit();
+
+    try harness.server.handle(
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"file:///work"}}
+    , arena.allocator());
+    const message = try firstMessage(arena.allocator(), harness.out.buffered());
+    try expectJson("{\"code\":-32603,\"message\":\"OutOfMemory\"}", message.object.get("error"));
+    try std.testing.expectEqual(State.uninitialized, harness.server.state);
+}
+
+test "lish-lsp answers the methods it doesn't serve with method_not_found" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var harness: TestServer = undefined;
+    harness.start(std.testing.allocator);
+    defer harness.server.deinit();
+    harness.server.state = .initialized;
+
+    try harness.server.handle(
+        \\{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{}}
+    , arena.allocator());
+    const message = try firstMessage(arena.allocator(), harness.out.buffered());
+    try expectJson("{\"code\":-32601,\"message\":\"method not supported\"}", message.object.get("error"));
+}
+
+test "serve skips a message over the size limit and keeps serving" {
+    const oversized = lish_lsp.protocol.MAX_BODY_BYTES + 1;
+    const header = try std.fmt.allocPrint(std.testing.allocator, "Content-Length: {d}\r\n\r\n", .{oversized});
+    defer std.testing.allocator.free(header);
+    const initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
+    const next = try std.fmt.allocPrint(std.testing.allocator, "Content-Length: {d}\r\n\r\n{s}", .{ initialize.len, initialize });
+    defer std.testing.allocator.free(next);
+
+    const input = try std.testing.allocator.alloc(u8, header.len + oversized + next.len);
+    defer std.testing.allocator.free(input);
+    @memcpy(input[0..header.len], header);
+    @memset(input[header.len .. header.len + oversized], 'x');
+    @memcpy(input[header.len + oversized ..], next);
+
+    var harness: TestServer = undefined;
+    harness.start(std.testing.allocator);
+    defer harness.server.deinit();
+    var reader = std.Io.Reader.fixed(input);
+    try core.serve(&harness.server, &reader);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var replies = std.Io.Reader.fixed(harness.out.buffered());
+    const skipped = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), try lish_lsp.protocol.readMessage(&replies, arena.allocator()), .{});
+    try expectJson("null", skipped.object.get("id"));
+    try expectJson("{\"code\":-32600,\"message\":\"message larger than the size limit\"}", skipped.object.get("error"));
+    const served = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), try lish_lsp.protocol.readMessage(&replies, arena.allocator()), .{});
+    try expectJson("1", served.object.get("id"));
+    try std.testing.expect(served.object.get("result") != null);
+    try std.testing.expectEqualStrings("lish-lsp: skipped a message larger than 16777216 bytes\n", harness.log.buffered());
+}
+
+test "a write that fails stops the message flow instead of being logged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var dead_output = std.Io.Writer.fixed(&.{});
+    var log_buffer: [256]u8 = undefined;
+    var log = std.Io.Writer.fixed(&log_buffer);
+    var server = Server.init(std.testing.allocator, &dead_output, &log);
+    defer server.deinit();
+    server.state = .initialized;
+
+    try std.testing.expectError(error.WriteFailed, server.handle(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.lish","languageId":"lish","version":1,"text":"1"}}}
+    , arena.allocator()));
+    try std.testing.expectEqualStrings("", log.buffered());
 }
