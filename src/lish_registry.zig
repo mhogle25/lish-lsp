@@ -133,6 +133,14 @@ fn atomLishType(tag: []const u8) lish.LishType {
     return .any;
 }
 
+/// lish's own vocabulary is fixed, so a refused name in it is a bug in lish.
+fn outOfMemoryOrPanic(registry: *const Registry, err: lish.exec.RegisterOperationError) Allocator.Error {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.OperationAlreadyDefined, error.NameIsMacro => std.debug.panic("lish's vocabulary defines '{s}' twice", .{registry.refused_name orelse ""}),
+    };
+}
+
 pub const LishRegistry = struct {
     registry: Registry,
     allocator: Allocator,
@@ -141,15 +149,13 @@ pub const LishRegistry = struct {
     /// stable address. Null in the standard variant.
     config: ?*lish.repl.ReplConfig = null,
 
-    /// Build a registry with the standard vocabulary (builtins + random auto-load
-    /// the stdlib).
+    /// Build a registry with the standard vocabulary: the builtins, random and the stdlib.
     pub fn init(allocator: Allocator) Allocator.Error!LishRegistry {
         var registry = Registry.init(allocator);
         errdefer registry.deinit(allocator);
 
-        try lish.builtins.registerAll(&registry, allocator);
-        try lish.random.registerAll(&registry, allocator);
-        try lish.stdlib.register(&registry, allocator);
+        const standard = &.{ &lish.builtins.registerAll, &lish.random.registerAll, &lish.stdlib.register };
+        lish.loadFragments(&registry, allocator, standard) catch |err| return outOfMemoryOrPanic(&registry, err);
 
         return .{ .registry = registry, .allocator = allocator };
     }
@@ -164,7 +170,7 @@ pub const LishRegistry = struct {
         config.* = lish.repl.ReplConfig.init(allocator);
         errdefer config.deinit();
 
-        try lish.repl.registerConfigOps(&self.registry, config, allocator);
+        lish.repl.registerConfigOps(&self.registry, config, allocator) catch |err| return outOfMemoryOrPanic(&self.registry, err);
         self.config = config;
         return self;
     }
@@ -219,7 +225,10 @@ pub const LishRegistry = struct {
             });
             if (source_op.category) |category| op.category = try arena.dupe(u8, category);
 
-            try self.registry.registerOperation(self.allocator, try arena.dupe(u8, source_op.name), op);
+            self.registry.registerOperation(self.allocator, try arena.dupe(u8, source_op.name), op) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.OperationAlreadyDefined, error.NameIsMacro => continue,
+            };
             count += 1;
         }
         return count;
