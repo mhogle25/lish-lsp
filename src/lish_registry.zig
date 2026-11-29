@@ -137,7 +137,7 @@ fn atomLishType(tag: []const u8) lish.LishType {
 fn outOfMemoryOrPanic(registry: *const Registry, err: lish.exec.RegisterOperationError) Allocator.Error {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.OperationAlreadyDefined, error.NameIsMacro => std.debug.panic("lish's vocabulary defines '{s}' twice", .{registry.refused_name orelse ""}),
+        else => |refusal| std.debug.panic("lish's vocabulary was refused: {s} '{s}'", .{ @errorName(refusal), registry.refused_name orelse "" }),
     };
 }
 
@@ -183,7 +183,7 @@ pub const LishRegistry = struct {
         }
     }
 
-    pub const VocabularyError = error{InvalidVocabulary} || Allocator.Error;
+    pub const VocabularyError = error{ InvalidVocabulary, RegistryFrozen } || Allocator.Error;
 
     /// Merge a host vocabulary (a `lish --dump-ops` JSON array) into the registry
     /// as metadata-only operations, reconstructing each op's structured signature
@@ -227,6 +227,7 @@ pub const LishRegistry = struct {
 
             self.registry.registerOperation(self.allocator, try arena.dupe(u8, source_op.name), op) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
+                error.RegistryFrozen => return error.RegistryFrozen,
                 error.OperationAlreadyDefined, error.NameIsMacro => continue,
             };
             count += 1;
@@ -295,7 +296,7 @@ pub const LishRegistry = struct {
         out: *std.ArrayList(Candidate),
         allocator: Allocator,
     ) Allocator.Error!void {
-        var op_it = self.registry.operations.iterator();
+        var op_it = self.registry.operationIterator();
         while (op_it.next()) |entry| {
             const name = entry.key_ptr.*;
             if (!std.mem.startsWith(u8, name, prefix)) continue;
@@ -309,7 +310,7 @@ pub const LishRegistry = struct {
             });
         }
 
-        var macro_it = self.registry.macros.iterator();
+        var macro_it = self.registry.macroIterator();
         while (macro_it.next()) |entry| {
             const name = entry.key_ptr.*;
             if (!std.mem.startsWith(u8, name, prefix)) continue;
