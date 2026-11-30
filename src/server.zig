@@ -59,13 +59,13 @@ pub const Server = struct {
     /// The standard lish vocabulary, built lazily on first feature use (semantic
     /// tokens or hover) so the lifecycle tests that never request them pay
     /// nothing. Owned here; torn down in `deinit`.
-    registry: ?LishRegistry = null,
+    registry: ?*LishRegistry = null,
     /// Like `registry` but with the REPL config ops included, used for lish
     /// config-file documents. Lazy.
-    config_registry: ?LishRegistry = null,
+    config_registry: ?*LishRegistry = null,
     /// Workspace macro index for go-to-definition, built lazily on the first
     /// definition request and rebuilt when a `.lishmacro` document changes.
-    index: ?WorkspaceIndex = null,
+    index: ?*WorkspaceIndex = null,
     /// True when the index must be (re)built before the next lookup.
     index_dirty: bool = true,
     /// Workspace root paths from `initialize` (`workspaceFolders`/`rootUri`/
@@ -89,10 +89,19 @@ pub const Server = struct {
 
     pub fn deinit(server: *Server) void {
         server.documents.deinit();
-        if (server.registry) |*registry| registry.deinit();
-        if (server.config_registry) |*registry| registry.deinit();
+        if (server.registry) |registry| {
+            registry.deinit();
+            server.allocator.destroy(registry);
+        }
+        if (server.config_registry) |registry| {
+            registry.deinit();
+            server.allocator.destroy(registry);
+        }
         if (server.shared) |shared| lish_registry.destroyShared(server.allocator, shared);
-        if (server.index) |*index| index.deinit();
+        if (server.index) |index| {
+            index.deinit();
+            server.allocator.destroy(index);
+        }
         for (server.roots.items) |root| server.allocator.free(root);
         server.roots.deinit(server.allocator);
         for (server.vocabulary_specs.items) |spec| server.allocator.free(spec);
@@ -103,11 +112,16 @@ pub const Server = struct {
     /// vocabulary files (`initializationOptions.vocabulary`) are merged in right
     /// after the standard vocabulary, so host ops behave like builtins.
     fn ensureRegistry(server: *Server) std.mem.Allocator.Error!*LishRegistry {
-        if (server.registry == null) {
-            server.registry = try LishRegistry.initChild(server.allocator, try server.ensureShared());
-            try server.loadVocabularies(&server.registry.?);
-        }
-        return &server.registry.?;
+        if (server.registry) |registry| return registry;
+
+        const registry = try server.allocator.create(LishRegistry);
+        errdefer server.allocator.destroy(registry);
+        registry.* = try LishRegistry.initChild(server.allocator, try server.ensureShared());
+        errdefer registry.deinit();
+        try server.loadVocabularies(registry);
+
+        server.registry = registry;
+        return registry;
     }
 
     fn ensureShared(server: *Server) std.mem.Allocator.Error!*lish.Registry {
@@ -136,20 +150,32 @@ pub const Server = struct {
     /// config file, the standard one otherwise. Both are built lazily.
     fn registryFor(server: *Server, uri: []const u8) std.mem.Allocator.Error!*LishRegistry {
         if (!isConfigFile(uri)) return server.ensureRegistry();
-        if (server.config_registry == null) server.config_registry = try LishRegistry.initConfigChild(server.allocator, try server.ensureShared());
-        return &server.config_registry.?;
+        if (server.config_registry) |registry| return registry;
+
+        const registry = try server.allocator.create(LishRegistry);
+        errdefer server.allocator.destroy(registry);
+        registry.* = try LishRegistry.initConfigChild(server.allocator, try server.ensureShared());
+
+        server.config_registry = registry;
+        return registry;
     }
 
     /// Build the workspace macro index on first use, rebuilding it when a
     /// `.lishmacro` document has changed since the last lookup. Open documents
     /// win over their on-disk copies (see `WorkspaceIndex.build`).
     fn ensureIndex(server: *Server) std.mem.Allocator.Error!*WorkspaceIndex {
-        if (server.index == null) server.index = WorkspaceIndex.init(server.allocator);
-        const index = &server.index.?;
+        const index = server.index orelse try server.createIndex();
         if (server.index_dirty) {
             try index.build(server.io, server.allocator, server.roots.items, &server.documents, NAME, server.log);
             server.index_dirty = false;
         }
+        return index;
+    }
+
+    fn createIndex(server: *Server) std.mem.Allocator.Error!*WorkspaceIndex {
+        const index = try server.allocator.create(WorkspaceIndex);
+        index.* = WorkspaceIndex.init(server.allocator);
+        server.index = index;
         return index;
     }
 
@@ -193,25 +219,18 @@ pub const Server = struct {
     }
 
     fn handleDidChange(server: *Server, params: ?std.json.Value) !void {
-        const p = params orelse return;
-        if (p != .object) return;
-        const td = p.object.get("textDocument") orelse return;
-        if (td != .object) return;
-        const uri = stringField(td.object, "uri") orelse return;
-        const version = versionField(td.object);
+        const object = core.asObject(params) orelse return;
+        const text_document = core.objectField(object, "textDocument") orelse return;
+        const uri = stringField(text_document, "uri") orelse return;
+        const version = versionField(text_document);
 
-        const changes_val = p.object.get("contentChanges") orelse return;
-        if (changes_val != .array) return;
-        const changes = changes_val.array.items;
+        const changes = core.arrayField(object, "contentChanges") orelse return;
         if (changes.len == 0) return;
 
         // We advertised full sync (kind 1): take the last change's `text`.
-        const last = changes[changes.len - 1];
-        if (last != .object) return;
-        const text_val = last.object.get("text") orelse return;
-        if (text_val != .string) return;
+        const text = stringField(core.asObject(changes[changes.len - 1]) orelse return, "text") orelse return;
 
-        try server.documents.replace(uri, text_val.string, version);
+        try server.documents.replace(uri, text, version);
         server.markIndexDirtyIfMacro(uri);
         try server.publishDiagnostics(uri);
     }
@@ -461,11 +480,7 @@ pub const Server = struct {
 };
 
 fn textDocumentOf(params: ?std.json.Value) ?std.json.ObjectMap {
-    const p = params orelse return null;
-    if (p != .object) return null;
-    const td = p.object.get("textDocument") orelse return null;
-    if (td != .object) return null;
-    return td.object;
+    return core.objectField(core.asObject(params) orelse return null, "textDocument");
 }
 
 /// Pick the grammar a document follows from its URI: `.lishmacro` files are
@@ -1271,6 +1286,13 @@ test "completion in a config file offers the repl-config ops" {
         \\{"jsonrpc":"2.0","id":18,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///home/u/.config/lish/config.lish"},"position":{"line":0,"character":7}}}
     , arena.allocator());
 
+    try std.testing.expect(std.mem.find(u8, out_writer.buffered(), "\"label\":\"indent-width\"") != null);
+
+    // A second request reuses the config registry built by the first.
+    out_writer = std.Io.Writer.fixed(&out_buf);
+    try server.handle(
+        \\{"jsonrpc":"2.0","id":19,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///home/u/.config/lish/config.lish"},"position":{"line":0,"character":7}}}
+    , arena.allocator());
     try std.testing.expect(std.mem.find(u8, out_writer.buffered(), "\"label\":\"indent-width\"") != null);
 }
 

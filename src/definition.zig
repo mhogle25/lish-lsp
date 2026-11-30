@@ -45,9 +45,9 @@ pub fn defineExpression(
 ) Allocator.Error!?Location {
     const root = try lish.parser.parse(allocator, source);
     const node = ast_walk.nodeAt(root, cursor) orelse return null;
-    if (!ast_walk.isBareIdentifier(node)) return null;
+    const name = ast_walk.bareIdentifierName(node) orelse return null;
 
-    const def = index.lookup(node.body.value_literal.string) orelse return null;
+    const def = index.lookup(name) orelse return null;
     return .{ .uri = def.uri, .start = def.start, .end = def.end };
 }
 
@@ -71,9 +71,15 @@ pub fn defineMacro(
 
         // Standing on the definition itself (the head name or a parameter):
         // there is nothing to jump to.
-        if (macro.id == .valid and contains(macro.id.valid.position, cursor)) return null;
+        switch (macro.id) {
+            .valid => |id| if (contains(id.position, cursor)) return null,
+            .err => {},
+        }
         for (macro.parameters) |param_node| {
-            if (param_node == .valid and contains(param_node.valid.position, cursor)) return null;
+            switch (param_node) {
+                .valid => |param| if (contains(param.position, cursor)) return null,
+                .err => {},
+            }
         }
 
         if (!contains(macro.body.position, cursor)) continue;
@@ -93,7 +99,7 @@ fn resolveInBody(
     // A scope reference (`:x`) points at the head parameter it names. An
     // unmatched name is an outer binding or unbound: nothing static to resolve.
     if (ast_walk.scopeRefAt(macro.body, cursor)) |ref| {
-        const name = ref.body.value_literal.string;
+        const name = ast_walk.bareIdentifierName(ref) orelse return null;
         for (macro.parameters) |param_node| {
             const param = switch (param_node) {
                 .valid => |p| p,
@@ -108,8 +114,7 @@ fn resolveInBody(
     // A bare identifier names a macro: a sibling in this module wins (its source
     // is fresher than the index), then the workspace index.
     const target = ast_walk.nodeAt(macro.body, cursor) orelse return null;
-    if (!ast_walk.isBareIdentifier(target)) return null;
-    const name = target.body.value_literal.string;
+    const name = ast_walk.bareIdentifierName(target) orelse return null;
 
     if (siblingMacro(module, name)) |position|
         return .{ .uri = doc_uri, .start = position.start, .end = position.end };

@@ -69,7 +69,7 @@ fn walk(
     switch (node.body) {
         .expression => |expr| {
             const cursor_arg = argIndexAt(expr.args, cursor);
-            if (opName(expr.id)) |name| {
+            if (ast_walk.bareIdentifierName(expr.id)) |name| {
                 if (registry.registry.getOperation(name)) |op| {
                     try collectBindings(op.signature, expr.args, cursor_arg, names, allocator);
                 }
@@ -91,11 +91,6 @@ fn argIndexAt(args: []const *const AstNode, cursor: u32) ?usize {
     for (args, 0..) |arg, i| {
         if (cursor >= arg.position.start and cursor <= arg.position.end) return i;
     }
-    return null;
-}
-
-fn opName(id: *const AstNode) ?[]const u8 {
-    if (ast_walk.isBareIdentifier(id)) return id.body.value_literal.string;
     return null;
 }
 
@@ -166,8 +161,8 @@ fn appendArg(
     names: *std.ArrayList([]const u8),
     allocator: Allocator,
 ) Allocator.Error!void {
-    if (!ast_walk.isBareIdentifier(arg)) return;
-    try appendUnique(names, arg.body.value_literal.string, allocator);
+    const name = ast_walk.bareIdentifierName(arg) orelse return;
+    try appendUnique(names, name, allocator);
 }
 
 // Tests

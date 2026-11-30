@@ -9,6 +9,7 @@
 const std = @import("std");
 const lish = @import("lish");
 const lish_registry = @import("lish_registry.zig");
+const ast_walk = @import("ast_walk.zig");
 const Language = @import("semantic_tokens.zig").Language;
 
 const Allocator = std.mem.Allocator;
@@ -91,7 +92,7 @@ fn findCall(node: *const AstNode, cursor: u32, registry: *const LishRegistry) ?C
             }
             // This call applies once the cursor is past the op name (in the args).
             if (cursor > expr.id.position.end) {
-                if (opName(expr.id)) |name| {
+                if (ast_walk.bareIdentifierName(expr.id)) |name| {
                     if (registry.registry.getOperation(name) != null or registry.registry.getMacro(name) != null) {
                         return .{ .name = name, .active = activeParam(expr.args, cursor) };
                     }
@@ -110,7 +111,10 @@ fn findCall(node: *const AstNode, cursor: u32, registry: *const LishRegistry) ?C
 fn containsCursor(node: *const AstNode, cursor: u32) bool {
     if (cursor < node.position.start) return false;
     if (cursor <= node.position.end) return true;
-    return node.body == .expression and node.body.expression.close_err != null;
+    return switch (node.body) {
+        .expression => |expression| expression.close_err != null,
+        else => false,
+    };
 }
 
 fn argIndexAt(args: []const *const AstNode, cursor: u32) ?usize {
@@ -118,13 +122,6 @@ fn argIndexAt(args: []const *const AstNode, cursor: u32) ?usize {
         if (containsCursor(arg, cursor)) return i;
     }
     return null;
-}
-
-fn opName(id: *const AstNode) ?[]const u8 {
-    if (id.body != .value_literal) return null;
-    if (id.quote != null) return null;
-    if (id.body.value_literal != .string) return null;
-    return id.body.value_literal.string;
 }
 
 /// The parameter index being filled: the number of arguments that end strictly
@@ -208,4 +205,12 @@ test "unknown op yields no help" {
     const a = arena.allocator();
 
     try testing.expect((try helpAt("(nope 1 ", 8, a)) == null);
+}
+
+test "help stays on a call closed by the wrong bracket while the cursor sits in the space after it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const help = (try helpAt("(f (clamp 0 10 ]  3)", 17, arena.allocator())) orelse return error.NoHelp;
+    try testing.expectEqualStrings("clamp v lo hi", help.label);
+    try testing.expectEqual(@as(u32, 2), help.active);
 }

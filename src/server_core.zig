@@ -257,29 +257,51 @@ pub fn lifecycleReject(state: State, method: ?Method) ?Reject {
 
 // --- JSON field helpers ---
 
-pub fn stringField(obj: std.json.ObjectMap, name: []const u8) ?[]const u8 {
-    const v = obj.get(name) orelse return null;
-    if (v != .string) return null;
-    return v.string;
+pub fn asObject(value: ?std.json.Value) ?std.json.ObjectMap {
+    return switch (value orelse return null) {
+        .object => |object| object,
+        else => null,
+    };
+}
+
+pub fn objectField(object: std.json.ObjectMap, name: []const u8) ?std.json.ObjectMap {
+    return asObject(object.get(name));
+}
+
+pub fn arrayField(object: std.json.ObjectMap, name: []const u8) ?[]const std.json.Value {
+    return switch (object.get(name) orelse return null) {
+        .array => |array| array.items,
+        else => null,
+    };
+}
+
+pub fn stringField(object: std.json.ObjectMap, name: []const u8) ?[]const u8 {
+    return switch (object.get(name) orelse return null) {
+        .string => |text| text,
+        else => null,
+    };
+}
+
+pub fn boolField(object: std.json.ObjectMap, name: []const u8) ?bool {
+    return switch (object.get(name) orelse return null) {
+        .bool => |flag| flag,
+        else => null,
+    };
 }
 
 /// The editor's `version`, or null when it sent none (or sent something other than an integer).
-pub fn versionField(obj: std.json.ObjectMap) ?i64 {
-    const value = obj.get("version") orelse return null;
-    if (value != .integer) return null;
-    return value.integer;
+pub fn versionField(object: std.json.ObjectMap) ?i64 {
+    return switch (object.get("version") orelse return null) {
+        .integer => |version| version,
+        else => null,
+    };
 }
 
 /// Read the `position` object (`{line, character}`) from request params.
 pub fn positionOf(params: ?std.json.Value) ?diagnostics.Position {
-    const p = params orelse return null;
-    if (p != .object) return null;
-
-    const pos = p.object.get("position") orelse return null;
-    if (pos != .object) return null;
-
-    const line = u32Field(pos.object, "line") orelse return null;
-    const character = u32Field(pos.object, "character") orelse return null;
+    const position = objectField(asObject(params) orelse return null, "position") orelse return null;
+    const line = u32Field(position, "line") orelse return null;
+    const character = u32Field(position, "character") orelse return null;
     return .{ .line = line, .character = character };
 }
 
@@ -297,24 +319,20 @@ fn u32Field(object: std.json.ObjectMap, name: []const u8) ?u32 {
 /// `uri`), then the deprecated `rootUri`, then the deprecated `rootPath`. URIs
 /// are decoded to paths; a non-`file://` URI is skipped.
 pub fn collectRoots(allocator: std.mem.Allocator, roots: *std.ArrayList([]const u8), params: ?std.json.Value) !void {
-    const p = params orelse return;
-    if (p != .object) return;
+    const object = asObject(params) orelse return;
 
-    if (p.object.get("workspaceFolders")) |folders| {
-        if (folders == .array) {
-            for (folders.array.items) |folder| {
-                if (folder != .object) continue;
-                const folder_uri = stringField(folder.object, "uri") orelse continue;
-                try addRootFromUri(allocator, roots, folder_uri);
-            }
-            return;
+    if (arrayField(object, "workspaceFolders")) |folders| {
+        for (folders) |folder| {
+            const folder_uri = stringField(asObject(folder) orelse continue, "uri") orelse continue;
+            try addRootFromUri(allocator, roots, folder_uri);
         }
+        return;
     }
-    if (stringField(p.object, "rootUri")) |root_uri| {
+    if (stringField(object, "rootUri")) |root_uri| {
         try addRootFromUri(allocator, roots, root_uri);
         return;
     }
-    if (stringField(p.object, "rootPath")) |root_path| {
+    if (stringField(object, "rootPath")) |root_path| {
         try roots.append(allocator, try allocator.dupe(u8, root_path));
     }
 }
@@ -462,15 +480,12 @@ fn jsonTokenEndingAt(scratch: std.mem.Allocator, source: []const u8, end: usize)
 /// Record `initializationOptions.vocabulary` (a string or array of strings) as
 /// host-vocabulary file specs in `specs`. Anything else is ignored.
 pub fn collectVocabularySpecs(allocator: std.mem.Allocator, specs: *std.ArrayList([]const u8), params: ?std.json.Value) !void {
-    const p = params orelse return;
-    if (p != .object) return;
-    const opts = p.object.get("initializationOptions") orelse return;
-    if (opts != .object) return;
-    const vocab = opts.object.get("vocabulary") orelse return;
-    switch (vocab) {
-        .string => |s| try appendSpec(allocator, specs, s),
-        .array => |arr| for (arr.items) |item| {
-            if (item == .string) try appendSpec(allocator, specs, item.string);
+    const options = objectField(asObject(params) orelse return, "initializationOptions") orelse return;
+    switch (options.get("vocabulary") orelse return) {
+        .string => |spec| try appendSpec(allocator, specs, spec),
+        .array => |array| for (array.items) |item| switch (item) {
+            .string => |spec| try appendSpec(allocator, specs, spec),
+            else => {},
         },
         else => {},
     }
@@ -681,4 +696,15 @@ test "positionOf refuses a line or character that doesn't fit in u32" {
         const params = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), case.json, .{});
         try std.testing.expectEqual(case.expected, positionOf(params));
     }
+}
+
+test "collectRoots skips a workspace folder that isn't an object and keeps the rest" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const params = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{\"workspaceFolders\":[5,{\"uri\":\"file:///a\"},{\"name\":\"no uri\"},{\"uri\":\"file:///b\"}]}", .{});
+    var roots: std.ArrayList([]const u8) = .empty;
+    try collectRoots(arena.allocator(), &roots, params);
+    try std.testing.expectEqual(@as(usize, 2), roots.items.len);
+    try std.testing.expectEqualStrings("/a", roots.items[0]);
+    try std.testing.expectEqualStrings("/b", roots.items[1]);
 }

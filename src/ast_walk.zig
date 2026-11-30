@@ -99,7 +99,7 @@ fn walkNode(node: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Al
             }
             for (expr.args) |arg| try walkNode(arg, spans, allocator);
         },
-        .value_literal => try emitLiteral(node, spans, allocator),
+        .value_literal => |value| try emitLiteral(node, value, spans, allocator),
         .scope_thunk => |inner| {
             try emitSigil(spans, allocator, node.position.start, inner.position.start);
             try walkScopeRef(inner, spans, allocator);
@@ -114,7 +114,7 @@ fn walkCallable(id: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: 
     switch (id.body) {
         .value_literal => |v| switch (v) {
             .string => try append(spans, allocator, .operator, id),
-            else => try emitLiteral(id, spans, allocator),
+            else => try emitLiteral(id, v, spans, allocator),
         },
         else => try walkNode(id, spans, allocator),
     }
@@ -122,7 +122,7 @@ fn walkCallable(id: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: 
 
 /// A value literal as a value (argument). The `quote` field is the only thing
 /// separating a quoted string from a bare identifier once parsed.
-fn emitLiteral(node: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
+fn emitLiteral(node: *const AstNode, value: lish.Value, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
     if (node.quote != null) {
         // The position already covers the quotes.
         try spans.append(allocator, .{
@@ -132,7 +132,7 @@ fn emitLiteral(node: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator:
         });
         return;
     }
-    switch (node.body.value_literal) {
+    switch (value) {
         .int, .float => try append(spans, allocator, .number, node),
         .string => try append(spans, allocator, .identifier, node),
         else => {},
@@ -147,7 +147,7 @@ fn walkScopeRef(inner: *const AstNode, spans: *std.ArrayList(RoleSpan), allocato
             if (v == .string and inner.quote == null)
                 try append(spans, allocator, .scope_ref, inner)
             else
-                try emitLiteral(inner, spans, allocator);
+                try emitLiteral(inner, v, spans, allocator);
         },
         else => try walkNode(inner, spans, allocator),
     }
@@ -201,7 +201,7 @@ pub fn scopeRefAt(root: *const AstNode, byte: u32) ?*const AstNode {
         },
         .scope_thunk => |inner| {
             if (byte >= inner.position.start and byte < inner.position.end and
-                isBareIdentifier(inner))
+                bareIdentifierName(inner) != null)
                 return inner;
             if (scopeRefAt(inner, byte)) |hit| return hit;
         },
@@ -210,12 +210,18 @@ pub fn scopeRefAt(root: *const AstNode, byte: u32) ?*const AstNode {
     return null;
 }
 
-/// A value literal that is a bare identifier (unquoted string), the form a
-/// scope reference or callable name takes once parsed.
-pub fn isBareIdentifier(node: *const AstNode) bool {
-    return node.body == .value_literal and
-        node.body.value_literal == .string and
-        node.quote == null;
+/// The name of a bare identifier (an unquoted string), the form a scope
+/// reference or callable name takes once parsed; null for any other node.
+pub fn bareIdentifierName(node: *const AstNode) ?[]const u8 {
+    if (node.quote != null) return null;
+    const value = switch (node.body) {
+        .value_literal => |value| value,
+        else => return null,
+    };
+    return switch (value) {
+        .string => |name| name,
+        else => null,
+    };
 }
 
 // Tests
@@ -252,6 +258,20 @@ test "string literal distinguished from identifier by quote" {
     try std.testing.expectEqual(Role.operator, spans[0].role);
     try std.testing.expectEqual(Role.string, spans[1].role);
     try std.testing.expectEqual(Role.identifier, spans[2].role);
+}
+
+test "bareIdentifierName names an unquoted word and nothing else" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const root = try lish.parser.parse(arena.allocator(), "f \"hi\" bye 3");
+    const expression = switch (root.body) {
+        .expression => |expression| expression,
+        else => return error.TestExpectedExpression,
+    };
+    try std.testing.expectEqualStrings("f", bareIdentifierName(expression.id) orelse return error.TestExpectedName);
+    try std.testing.expectEqual(@as(?[]const u8, null), bareIdentifierName(expression.args[0]));
+    try std.testing.expectEqualStrings("bye", bareIdentifierName(expression.args[1]) orelse return error.TestExpectedName);
+    try std.testing.expectEqual(@as(?[]const u8, null), bareIdentifierName(expression.args[2]));
 }
 
 test "scope thunk emits a sigil then a scope_ref" {

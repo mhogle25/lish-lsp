@@ -56,14 +56,13 @@ pub fn hoverAtMacro(
         };
 
         // The head name: show the signature we can recover from the head.
-        if (macro.id == .valid) {
-            const id_data = macro.id.valid;
-            if (contains(id_data.position, cursor))
-                return .{
-                    .markdown = try renderMacroHead(macro, allocator),
-                    .start = id_data.position.start,
-                    .end = id_data.position.end,
-                };
+        switch (macro.id) {
+            .valid => |id| if (contains(id.position, cursor)) return .{
+                .markdown = try renderMacroHead(id.name, macro, allocator),
+                .start = id.position.start,
+                .end = id.position.end,
+            },
+            .err => {},
         }
 
         // Inside the body: same identifier resolution as an expression document.
@@ -83,11 +82,7 @@ fn contains(position: lish.ast.Position, byte: u32) bool {
 /// entry; on a registry miss it falls back to the workspace index (a user
 /// macro); anything else (string, number, error) hovers to nothing.
 fn identifierHover(node: *const lish.ast.AstNode, registry: *LishRegistry, index: ?*const WorkspaceIndex, allocator: Allocator) Allocator.Error!?Hover {
-    if (node.body != .value_literal) return null;
-    if (node.quote != null) return null;
-    const value = node.body.value_literal;
-    if (value != .string) return null;
-    const name = value.string;
+    const name = ast_walk.bareIdentifierName(node) orelse return null;
 
     if (try registry.lookup(name)) |symbol| {
         return .{
@@ -154,15 +149,17 @@ fn fileCategory(basename: []const u8) []const u8 {
 
 /// Render a macro head as markdown: the call signature derived from its name and
 /// parameters, then its docstring comment (markers stripped), if any.
-fn renderMacroHead(macro: lish.macro_parser.AstMacro, allocator: Allocator) Allocator.Error![]const u8 {
+fn renderMacroHead(name: []const u8, macro: lish.macro_parser.AstMacro, allocator: Allocator) Allocator.Error![]const u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(allocator);
 
     try buf.appendSlice(allocator, "```lish\n");
-    try buf.appendSlice(allocator, macro.id.valid.name);
+    try buf.appendSlice(allocator, name);
     for (macro.parameters) |param_node| {
-        if (param_node != .valid) continue;
-        const param = param_node.valid;
+        const param = switch (param_node) {
+            .valid => |param| param,
+            .err => continue,
+        };
         try buf.appendSlice(allocator, " ");
         if (param.param_type == .deferred) try buf.appendSlice(allocator, "~");
         try buf.appendSlice(allocator, param.id);

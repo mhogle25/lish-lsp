@@ -94,8 +94,8 @@ pub const WorkspaceIndex = struct {
                 .uri = try arena.dupe(u8, doc_uri),
                 .start = id.position.start,
                 .end = id.position.end,
-                .signature = try renderSignature(arena, macro),
-                .snippet = try renderSnippet(arena, macro),
+                .signature = try renderSignature(arena, id.name, macro),
+                .snippet = try renderSnippet(arena, id.name, macro),
                 .description = try arena.dupe(u8, macro.description),
             };
         }
@@ -231,12 +231,14 @@ fn shouldSkipDir(basename: []const u8) bool {
 }
 
 /// Render a macro's call signature (`name p1 ~p2`) into `arena`.
-fn renderSignature(arena: Allocator, macro: lish.macro_parser.AstMacro) Allocator.Error![]const u8 {
+fn renderSignature(arena: Allocator, name: []const u8, macro: lish.macro_parser.AstMacro) Allocator.Error![]const u8 {
     var buf: std.ArrayList(u8) = .empty;
-    try buf.appendSlice(arena, macro.id.valid.name);
+    try buf.appendSlice(arena, name);
     for (macro.parameters) |param_node| {
-        if (param_node != .valid) continue;
-        const param = param_node.valid;
+        const param = switch (param_node) {
+            .valid => |param| param,
+            .err => continue,
+        };
         try buf.append(arena, ' ');
         if (param.param_type == .deferred) try buf.append(arena, lish.token.DEFERRED);
         try buf.appendSlice(arena, param.id);
@@ -245,13 +247,16 @@ fn renderSignature(arena: Allocator, macro: lish.macro_parser.AstMacro) Allocato
 }
 
 /// Render a macro's completion snippet (`name ${1:p1} ${2:p2}`) into `arena`.
-fn renderSnippet(arena: Allocator, macro: lish.macro_parser.AstMacro) Allocator.Error![]const u8 {
+fn renderSnippet(arena: Allocator, name: []const u8, macro: lish.macro_parser.AstMacro) Allocator.Error![]const u8 {
     var out: std.Io.Writer.Allocating = .init(arena);
-    out.writer.writeAll(macro.id.valid.name) catch return error.OutOfMemory;
+    out.writer.writeAll(name) catch return error.OutOfMemory;
     var n: usize = 1;
     for (macro.parameters) |param_node| {
-        if (param_node != .valid) continue;
-        snippet.writePlaceholder(&out.writer, n, param_node.valid.id) catch return error.OutOfMemory;
+        const param = switch (param_node) {
+            .valid => |param| param,
+            .err => continue,
+        };
+        snippet.writePlaceholder(&out.writer, n, param.id) catch return error.OutOfMemory;
         n += 1;
     }
     return out.written();
