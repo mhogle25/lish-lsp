@@ -38,24 +38,11 @@ pub fn at(
     language: Language,
     allocator: Allocator,
 ) Allocator.Error!?Help {
-    const call = switch (language) {
-        .expression => blk: {
-            const root = try lish.parser.parse(allocator, source);
-            break :blk findCall(root, cursor, registry);
-        },
-        .macro => blk: {
-            const module = try lish.macro_parser.parseMacroModule(allocator, source);
-            for (module.macros) |node| {
-                const macro = switch (node) {
-                    .macro => |m| m,
-                    .err => continue,
-                };
-                if (cursor < macro.body.position.start or cursor > macro.body.position.end) continue;
-                break :blk findCall(macro.body, cursor, registry);
-            }
-            break :blk null;
-        },
-    } orelse return null;
+    const found = switch (language) {
+        .expression => findCall(try lish.parser.parse(allocator, source), cursor, registry),
+        .macro => try findMacroCall(source, cursor, registry, allocator),
+    };
+    const call = found orelse return null;
 
     var label: std.Io.Writer.Allocating = .init(allocator);
     var params: []const []const u8 = &.{};
@@ -74,6 +61,19 @@ pub fn at(
 
     const active: u32 = if (params.len == 0) 0 else @min(call.active, @as(u32, @intCast(params.len - 1)));
     return .{ .label = label.written(), .params = params, .active = active };
+}
+
+fn findMacroCall(source: []const u8, cursor: u32, registry: *const LishRegistry, allocator: Allocator) Allocator.Error!?Call {
+    const module = try lish.macro_parser.parseMacroModule(allocator, source);
+    for (module.macros) |node| {
+        const macro = switch (node) {
+            .macro => |m| m,
+            .err => continue,
+        };
+        if (cursor < macro.body.position.start or cursor > macro.body.position.end) continue;
+        return findCall(macro.body, cursor, registry);
+    }
+    return null;
 }
 
 fn findCall(node: *const AstNode, cursor: u32, registry: *const LishRegistry) ?Call {
@@ -213,4 +213,18 @@ test "help stays on a call closed by the wrong bracket while the cursor sits in 
     const help = (try helpAt("(f (clamp 0 10 ]  3)", 17, arena.allocator())) orelse return error.NoHelp;
     try testing.expectEqualStrings("clamp v lo hi", help.label);
     try testing.expectEqual(@as(u32, 2), help.active);
+}
+
+test "in a macro module, help comes from the macro whose body holds the cursor" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var registry = try LishRegistry.init(a);
+    defer registry.deinit();
+
+    const source = "first x | + :x 1 ;\nsecond y | clamp :y 0 1 ;";
+    const cursor: u32 = @intCast((std.mem.find(u8, source, ":y 0") orelse return error.TestPieceMissing) + 3);
+    const help = (try at(source, cursor, &registry, .macro, a)) orelse return error.NoHelp;
+    try testing.expectEqualStrings("clamp v lo hi", help.label);
+    try testing.expectEqual(@as(u32, 1), help.active);
 }
