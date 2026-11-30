@@ -86,6 +86,7 @@ fn macroError(e: lish.macro_parser.MacroError) Diagnostic {
 /// Maps byte offsets to (line, column) by remembering the byte offset of each
 /// line's first byte. Built once per document parse, reused for every span.
 pub const LineTable = struct {
+    source: []const u8,
     /// Index i holds the byte offset where line i begins. Always has at least
     /// one entry (line 0 starts at byte 0).
     line_starts: []const u32,
@@ -98,7 +99,7 @@ pub const LineTable = struct {
                 try starts.append(allocator, @intCast(i + 1));
             }
         }
-        return .{ .line_starts = try starts.toOwnedSlice(allocator) };
+        return .{ .source = source, .line_starts = try starts.toOwnedSlice(allocator) };
     }
 
     /// Translate a byte offset to {line, character}. `character` here is byte
@@ -118,13 +119,21 @@ pub const LineTable = struct {
     }
 
     /// Translate an LSP {line, character} back to a byte offset. The inverse of
-    /// `position`. A line past the end clamps to the last line's start, and (as
-    /// with `position`) `character` is treated as a byte column, which matches
-    /// for ASCII source. Out-of-range columns are not clamped to the line end:
-    /// the caller checks the result against the document length.
+    /// `position`. A line past the end clamps to the last line, and a character
+    /// past the line's end to its end, as the LSP spec says. As with `position`,
+    /// `character` is treated as a byte column, which matches for ASCII source.
     pub fn byteAt(table: LineTable, line: u32, character: u32) u32 {
-        const line_index = if (line < table.line_starts.len) line else @as(u32, @intCast(table.line_starts.len - 1));
-        return table.line_starts[line_index] + character;
+        const line_index = @min(line, table.line_starts.len - 1);
+        const line_start = table.line_starts[line_index];
+        return line_start + @min(character, table.lineEnd(line_index) - line_start);
+    }
+
+    fn lineEnd(table: LineTable, line_index: usize) u32 {
+        if (line_index + 1 == table.line_starts.len) return @intCast(table.source.len);
+
+        const newline = table.line_starts[line_index + 1] - 1;
+        if (newline > table.line_starts[line_index] and table.source[newline - 1] == '\r') return newline - 1;
+        return newline;
     }
 };
 
@@ -245,4 +254,20 @@ test "LineTable handles empty source" {
     const table = try LineTable.build("", arena.allocator());
     try std.testing.expectEqual(@as(usize, 1), table.line_starts.len);
     try std.testing.expectEqual(Position{ .line = 0, .character = 0 }, table.position(0));
+}
+
+test "byteAt clamps a character past the line's end to the end, before a newline or a CRLF" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const table = try LineTable.build("ab\ncd\r\nef", arena.allocator());
+
+    try std.testing.expectEqual(@as(u32, 1), table.byteAt(0, 1));
+    try std.testing.expectEqual(@as(u32, 2), table.byteAt(0, 2));
+    try std.testing.expectEqual(@as(u32, 2), table.byteAt(0, 3));
+    try std.testing.expectEqual(@as(u32, 5), table.byteAt(1, 2));
+    try std.testing.expectEqual(@as(u32, 5), table.byteAt(1, 3));
+    try std.testing.expectEqual(@as(u32, 9), table.byteAt(2, 7));
+    try std.testing.expectEqual(@as(u32, 7), table.byteAt(9, 0));
+    try std.testing.expectEqual(@as(u32, 2), table.byteAt(0, std.math.maxInt(u32)));
+    try std.testing.expectEqual(@as(u32, 9), table.byteAt(std.math.maxInt(u32), std.math.maxInt(u32)));
 }

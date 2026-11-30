@@ -13,6 +13,7 @@ const lish_registry = @import("lish_registry.zig");
 const diagnostics = @import("diagnostics.zig");
 
 const LishRegistry = lish_registry.LishRegistry;
+const Position = lish.exec.Position;
 
 pub const State = enum {
     uninitialized,
@@ -36,6 +37,9 @@ pub const VOCABULARY_MAX_SIZE = 8 * 1024 * 1024;
 
 /// Auto-discovered per-project vocabulary file, looked for at each workspace root.
 pub const PROJECT_VOCABULARY_FILE = "lish.ops.json";
+
+/// What JSON allows between two tokens.
+const JSON_TOKEN_GAP = " \t\r\n,:";
 
 /// An error reply is built here first, so it can still be sent when memory has run out.
 const ERROR_REPLY_BUFFER_BYTES = 1024;
@@ -274,12 +278,16 @@ pub fn positionOf(params: ?std.json.Value) ?diagnostics.Position {
     const pos = p.object.get("position") orelse return null;
     if (pos != .object) return null;
 
-    const line = pos.object.get("line") orelse return null;
-    const character = pos.object.get("character") orelse return null;
-    if (line != .integer or character != .integer) return null;
-    if (line.integer < 0 or character.integer < 0) return null;
+    const line = u32Field(pos.object, "line") orelse return null;
+    const character = u32Field(pos.object, "character") orelse return null;
+    return .{ .line = line, .character = character };
+}
 
-    return .{ .line = @intCast(line.integer), .character = @intCast(character.integer) };
+fn u32Field(object: std.json.ObjectMap, name: []const u8) ?u32 {
+    return switch (object.get(name) orelse return null) {
+        .integer => |number| std.math.cast(u32, number),
+        else => null,
+    };
 }
 
 // --- Workspace roots ---
@@ -367,15 +375,88 @@ pub fn mergeVocabularyFile(name: []const u8, io: std.Io, log: *std.Io.Writer, re
             return 0;
         },
     };
-    const merged = registry.loadVocabulary(bytes) catch |err| switch (err) {
+    var failure_offset: usize = 0;
+    const merged = registry.loadVocabulary(bytes, &failure_offset) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => {
+        error.RegistryFrozen => {
             logLine(log, "{s}: invalid vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
+            return 0;
+        },
+        else => |problem| {
+            const report = try vocabularyReport(scratch, path, bytes, problem, failure_offset);
+            logLine(log, "{s}: invalid vocabulary '{s}':\n{s}", .{ name, path, report });
             return 0;
         },
     };
     if (merged > 0) logLine(log, "{s}: merged {d} ops from '{s}'\n", .{ name, merged, path });
     return merged;
+}
+
+const VocabularyProblem = struct {
+    span: Position,
+    message: []const u8,
+};
+
+fn vocabularyReport(scratch: std.mem.Allocator, path: []const u8, source: []const u8, problem: LishRegistry.VocabularyError, offset: usize) std.mem.Allocator.Error![]const u8 {
+    const described = try describeVocabularyProblem(scratch, source, problem, offset);
+    var report: std.Io.Writer.Allocating = .init(scratch);
+    lish.diagnostics.writeReport(&report.writer, .{
+        .name = path,
+        .source = source,
+        .span = described.span,
+        .message = described.message,
+    }, false) catch return error.OutOfMemory;
+    return report.written();
+}
+
+fn describeVocabularyProblem(scratch: std.mem.Allocator, source: []const u8, problem: LishRegistry.VocabularyError, offset: usize) std.mem.Allocator.Error!VocabularyProblem {
+    const at_offset: VocabularyProblem = .{
+        .span = .{ .start = @intCast(offset), .end = @intCast(offset) },
+        .message = unnamedVocabularyMessage(problem),
+    };
+    const phrase = namedVocabularyPhrase(problem) orelse return at_offset;
+    // std.json stops right after the value or field these errors are about.
+    const token = (try jsonTokenEndingAt(scratch, source, offset)) orelse return at_offset;
+    return .{
+        .span = token,
+        .message = try std.fmt.allocPrint(scratch, "{s} {s}", .{ source[token.start..token.end], phrase }),
+    };
+}
+
+fn namedVocabularyPhrase(problem: LishRegistry.VocabularyError) ?[]const u8 {
+    return switch (problem) {
+        error.InvalidEnumTag => "is not a known value",
+        error.UnknownField => "is not a known field",
+        error.DuplicateField => "is given twice",
+        else => null,
+    };
+}
+
+fn unnamedVocabularyMessage(problem: LishRegistry.VocabularyError) []const u8 {
+    return switch (problem) {
+        error.UnexpectedToken => "this is not the kind of value this field takes",
+        error.MissingField => "this object is missing a required field",
+        error.SyntaxError => "this is not valid JSON",
+        error.UnexpectedEndOfInput => "the JSON ends before it is complete",
+        else => @errorName(problem),
+    };
+}
+
+fn jsonTokenEndingAt(scratch: std.mem.Allocator, source: []const u8, end: usize) std.mem.Allocator.Error!?Position {
+    var scanner = std.json.Scanner.initCompleteInput(scratch, source);
+    defer scanner.deinit();
+    while (scanner.cursor < end) {
+        const before = scanner.cursor;
+        _ = scanner.nextAlloc(scratch, .alloc_if_needed) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null,
+        };
+        if (scanner.cursor == end) {
+            const start = std.mem.findNonePos(u8, source, before, JSON_TOKEN_GAP) orelse before;
+            return .{ .start = @intCast(start), .end = @intCast(end) };
+        }
+    }
+    return null;
 }
 
 /// Record `initializationOptions.vocabulary` (a string or array of strings) as
@@ -541,4 +622,63 @@ test "an auto-discovered vocabulary that is missing stays quiet; one that exists
     try std.testing.expectEqual(@as(usize, 0), try mergeVocabularyFile("test", io, &log, &registry, arena.allocator(), directory, false));
     const expected = try std.fmt.allocPrint(arena.allocator(), "test: cannot read vocabulary '{s}': IsDir\n", .{directory});
     try std.testing.expectEqualStrings(expected, log.buffered());
+}
+
+test "a bad vocabulary is reported with its position and line, naming an unknown value or field" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var registry = try LishRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const cases = [_]struct { contents: []const u8, report: []const u8 }{
+        .{
+            .contents = "[\n  {\n    \"name\": \"each\",\n    \"params\": [\n      {\n        \"name\": \"item\",\n        \"role\": \"bindng\"\n      }\n    ]\n  }\n]\n",
+            .report = "7:17: \"bindng\" is not a known value\n  \"role\": \"bindng\"\n          ^^^^^^^^\n",
+        },
+        .{
+            .contents = "[\n  {\n    \"name\": \"each\",\n    \"arty\": \"single\"\n  }\n]\n",
+            .report = "4:5: \"arty\" is not a known field\n  \"arty\": \"single\"\n  ^^^^^^\n",
+        },
+        .{
+            .contents = "[\n  {\n    \"name\": \"each\",\n    \"params\": \"item\"\n  }\n]\n",
+            .report = "4:15: this is not the kind of value this field takes\n  \"params\": \"item\"\n            ^\n",
+        },
+        .{
+            .contents = "[\n  {\n    \"category\": \"host\"\n  }\n]\n",
+            .report = "4:4: this object is missing a required field\n  }\n   ^\n",
+        },
+        .{
+            .contents = "[\n  {\n    \"name\" \"each\"\n  }\n]\n",
+            .report = "3:12: this is not valid JSON\n  \"name\" \"each\"\n         ^\n",
+        },
+    };
+    for (cases) |case| {
+        try tmp.dir.writeFile(io, .{ .sub_path = PROJECT_VOCABULARY_FILE, .data = case.contents });
+        const path = try tmp.dir.realPathFileAlloc(io, PROJECT_VOCABULARY_FILE, arena.allocator());
+        var log_buffer: [1024]u8 = undefined;
+        var log = std.Io.Writer.fixed(&log_buffer);
+
+        try std.testing.expectEqual(@as(usize, 0), try mergeVocabularyFile("test", io, &log, &registry, arena.allocator(), path, true));
+        const expected = try std.fmt.allocPrint(arena.allocator(), "test: invalid vocabulary '{s}':\n{s}:{s}", .{ path, path, case.report });
+        try std.testing.expectEqualStrings(expected, log.buffered());
+    }
+}
+
+test "positionOf refuses a line or character that doesn't fit in u32" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cases = [_]struct { json: []const u8, expected: ?diagnostics.Position }{
+        .{ .json = "{\"position\":{\"line\":4294967295,\"character\":4294967295}}", .expected = .{ .line = 4294967295, .character = 4294967295 } },
+        .{ .json = "{\"position\":{\"line\":4294967296,\"character\":0}}", .expected = null },
+        .{ .json = "{\"position\":{\"line\":0,\"character\":4294967296}}", .expected = null },
+        .{ .json = "{\"position\":{\"line\":-1,\"character\":0}}", .expected = null },
+        .{ .json = "{\"position\":{\"line\":0,\"character\":1.5}}", .expected = null },
+    };
+    for (cases) |case| {
+        const params = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), case.json, .{});
+        try std.testing.expectEqual(case.expected, positionOf(params));
+    }
 }

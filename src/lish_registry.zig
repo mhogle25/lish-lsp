@@ -17,6 +17,7 @@ const Allocator = std.mem.Allocator;
 const Registry = lish.Registry;
 const Operation = lish.Operation;
 const Macro = lish.Macro;
+const OperationEntry = lish.introspect.OperationEntry;
 
 /// Op categories whose members read as control structure rather than function
 /// calls, so editors should theme them like language keywords. Derived from the
@@ -61,76 +62,11 @@ fn classifyOp(op: Operation) OperatorClass {
     return .function;
 }
 
-/// JSON shape of one operation in a `lish --dump-ops` array. The display
-/// `signature` string in the dump is ignored (and tolerated via
-/// `ignore_unknown_fields`): it is re-rendered from the structured `params`.
-const VocabParam = struct {
-    name: []const u8,
-    /// Structured `LishType` JSON, converted by `jsonToLishType`.
-    type: std.json.Value = .null,
-    role: []const u8 = "value",
-    arity: []const u8 = "single",
-};
-
-const VocabOp = struct {
-    name: []const u8,
-    category: ?[]const u8 = null,
-    description: []const u8 = "",
-    returns: std.json.Value = .null,
-    binding_pairs: bool = false,
-    params: []const VocabParam = &.{},
-};
-
 /// Registered for host vocabulary ops so their metadata is discoverable; never
 /// executed (the server only reads op metadata, it never calls an op).
 fn vocabularyNoop(args: lish.Args) lish.exec.ExecError!?lish.Value {
     _ = args;
     return null;
-}
-
-fn parseRole(text: []const u8) lish.Param.Role {
-    if (std.mem.eql(u8, text, "binding")) return .binding;
-    if (std.mem.eql(u8, text, "body")) return .body;
-    return .value;
-}
-
-fn parseArity(text: []const u8) lish.Param.Arity {
-    if (std.mem.eql(u8, text, "optional")) return .optional;
-    if (std.mem.eql(u8, text, "variadic")) return .variadic;
-    return .single;
-}
-
-/// Rebuild a `LishType` from the dump's structured JSON (the inverse of
-/// `introspect.TypeEntry`), allocating `one_of`/`literal` payloads in `arena`.
-/// Unrecognized JSON falls back to `.any`.
-fn jsonToLishType(arena: Allocator, value: std.json.Value) Allocator.Error!lish.LishType {
-    switch (value) {
-        .string => |tag| return atomLishType(tag),
-        .object => |obj| {
-            if (obj.get("literal")) |lit| {
-                return .{ .literal = try arena.dupe(u8, if (lit == .string) lit.string else "") };
-            }
-            if (obj.get("one_of")) |members| if (members == .array) {
-                const out = try arena.alloc(lish.LishType, members.array.items.len);
-                for (members.array.items, 0..) |member, i| out[i] = try jsonToLishType(arena, member);
-                return .{ .one_of = out };
-            };
-            return .any;
-        },
-        else => return .any,
-    }
-}
-
-fn atomLishType(tag: []const u8) lish.LishType {
-    if (std.mem.eql(u8, tag, "string")) return .string;
-    if (std.mem.eql(u8, tag, "int")) return .int;
-    if (std.mem.eql(u8, tag, "float")) return .float;
-    if (std.mem.eql(u8, tag, "list")) return .list;
-    if (std.mem.eql(u8, tag, "number")) return .number;
-    if (std.mem.eql(u8, tag, "collection")) return .collection;
-    if (std.mem.eql(u8, tag, "some")) return .some;
-    if (std.mem.eql(u8, tag, "none")) return .none;
-    return .any;
 }
 
 /// lish's own vocabulary is fixed, so a refused name in it is a bug in lish.
@@ -215,52 +151,50 @@ pub const LishRegistry = struct {
         }
     }
 
-    pub const VocabularyError = error{ InvalidVocabulary, RegistryFrozen } || Allocator.Error;
+    pub const VocabularyError = std.json.ParseError(std.json.Scanner) || error{RegistryFrozen};
 
     /// Merge a host vocabulary (a `lish --dump-ops` JSON array) into the registry
-    /// as metadata-only operations, reconstructing each op's structured signature
-    /// (params, roles, arity) so completion, hover, snippets, AND binding/scope
+    /// as metadata-only operations, so completion, hover, snippets and scope
     /// analysis treat host ops exactly like builtins. A name already known is
     /// skipped, so a host vocabulary cannot shadow the core. Returns the count
-    /// merged. Kept strings are duped into the registry arena (registry lifetime).
-    pub fn loadVocabulary(self: *LishRegistry, json_bytes: []const u8) VocabularyError!usize {
-        const parsed = std.json.parseFromSlice(
-            []VocabOp,
-            self.allocator,
-            json_bytes,
-            .{ .ignore_unknown_fields = true },
-        ) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.InvalidVocabulary,
-        };
-        defer parsed.deinit();
+    /// merged. On a parse error, `failure_offset` gets the byte where it stopped.
+    pub fn loadVocabulary(self: *LishRegistry, json_bytes: []const u8, failure_offset: ?*usize) VocabularyError!usize {
+        var scanner = std.json.Scanner.initCompleteInput(self.allocator, json_bytes);
+        defer scanner.deinit();
+        var position: std.json.Diagnostics = .{};
+        scanner.enableDiagnostics(&position);
 
         const arena = self.registry.macroAllocator();
-        var count: usize = 0;
-        for (parsed.value) |source_op| {
-            if (source_op.name.len == 0) continue;
-            if (self.registry.getOperation(source_op.name) != null) continue;
-            if (self.registry.getMacro(source_op.name) != null) continue;
+        const entries = std.json.parseFromTokenSourceLeaky([]const OperationEntry, arena, &scanner, .{ .allocate = .alloc_always }) catch |err| {
+            if (failure_offset) |offset| offset.* = position.getByteOffset();
+            return err;
+        };
 
-            const params = try arena.alloc(lish.Param, source_op.params.len);
-            for (source_op.params, 0..) |source_param, i| params[i] = .{
-                .name = try arena.dupe(u8, source_param.name),
-                .type = try jsonToLishType(arena, source_param.type),
-                .role = parseRole(source_param.role),
-                .arity = parseArity(source_param.arity),
+        var count: usize = 0;
+        for (entries) |entry| {
+            if (entry.name.len == 0) continue;
+            if (self.registry.getOperation(entry.name) != null) continue;
+            if (self.registry.getMacro(entry.name) != null) continue;
+
+            const params = try arena.alloc(lish.Param, entry.params.len);
+            for (entry.params, params) |source, *param| param.* = .{
+                .name = source.name,
+                .type = source.type.lish_type,
+                .role = source.role,
+                .arity = source.arity,
             };
 
             var op = lish.Operation.fromFn(vocabularyNoop, .{
                 .signature = .{
                     .params = params,
-                    .returns = try jsonToLishType(arena, source_op.returns),
-                    .binding_pairs = source_op.binding_pairs,
+                    .returns = entry.returns.lish_type,
+                    .binding_pairs = entry.binding_pairs orelse false,
                 },
-                .description = try arena.dupe(u8, source_op.description),
+                .description = entry.description,
             });
-            if (source_op.category) |category| op.category = try arena.dupe(u8, category);
+            op.category = entry.category;
 
-            self.registry.registerOperation(self.allocator, try arena.dupe(u8, source_op.name), op) catch |err| switch (err) {
+            self.registry.registerOperation(self.allocator, entry.name, op) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.RegistryFrozen => return error.RegistryFrozen,
                 error.OperationAlreadyDefined, error.NameIsMacro => continue,
@@ -458,7 +392,7 @@ test "loadVocabulary merges host ops with structured param roles" {
         \\    ] }
         \\]
     ;
-    const merged = try lr.loadVocabulary(json);
+    const merged = try lr.loadVocabulary(json, null);
     try std.testing.expectEqual(@as(usize, 1), merged);
 
     // Visible as a known operator (so semantic tokens stop flagging it unknown).
@@ -494,7 +428,7 @@ test "loadVocabulary round-trips param and return types" {
         \\    ] }
         \\]
     ;
-    try std.testing.expectEqual(@as(usize, 1), try lr.loadVocabulary(json));
+    try std.testing.expectEqual(@as(usize, 1), try lr.loadVocabulary(json, null));
 
     // Structured types survive the dump -> parse -> render round-trip.
     const sym = (try lr.lookup("clampish")) orelse return error.MissingSymbol;
@@ -514,8 +448,8 @@ test "loadVocabulary does not shadow a builtin" {
     defer lr.deinit();
 
     const merged = try lr.loadVocabulary(
-        \\[ { "name": "map", "description": "evil override", "returns": "x", "params": [] } ]
-    );
+        \\[ { "name": "map", "description": "evil override", "returns": "any", "params": [] } ]
+    , null);
     try std.testing.expectEqual(@as(usize, 0), merged);
     const sym = (try lr.lookup("map")).?;
     try std.testing.expect(!std.mem.eql(u8, sym.description, "evil override"));
@@ -529,7 +463,46 @@ test "loadVocabulary rejects malformed JSON" {
     var lr = try LishRegistry.init(a);
     defer lr.deinit();
 
-    try std.testing.expectError(error.InvalidVocabulary, lr.loadVocabulary("not json"));
+    try std.testing.expectError(error.SyntaxError, lr.loadVocabulary("[{\"name\" \"x\"}]", null));
+}
+
+test "loadVocabulary refuses an unknown role, arity, type or field, and says where it stopped" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var lr = try LishRegistry.init(arena.allocator());
+    defer lr.deinit();
+
+    const cases = [_]struct { json: []const u8, expected: anyerror, stopped_after: []const u8 }{
+        .{ .json = "[{\"name\":\"each\",\"params\":[{\"name\":\"item\",\"role\":\"bindng\"}]}]", .expected = error.InvalidEnumTag, .stopped_after = "\"bindng\"" },
+        .{ .json = "[{\"name\":\"each\",\"params\":[{\"name\":\"item\",\"arity\":\"varidic\"}]}]", .expected = error.InvalidEnumTag, .stopped_after = "\"varidic\"" },
+        .{ .json = "[{\"name\":\"each\",\"returns\":\"nonee\"}]", .expected = error.InvalidEnumTag, .stopped_after = "\"nonee\"" },
+        .{ .json = "[{\"name\":\"each\",\"params\":[{\"name\":\"item\",\"arty\":\"single\"}]}]", .expected = error.UnknownField, .stopped_after = "\"arty\"" },
+    };
+    for (cases) |case| {
+        var failure_offset: usize = 0;
+        try std.testing.expectError(case.expected, lr.loadVocabulary(case.json, &failure_offset));
+        try std.testing.expect(std.mem.endsWith(u8, case.json[0..failure_offset], case.stopped_after));
+    }
+    try std.testing.expect(lr.registry.getOperation("each") == null);
+}
+
+test "loadVocabulary keeps its strings after the file's bytes are gone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var lr = try LishRegistry.init(arena.allocator());
+    defer lr.deinit();
+
+    const bytes = try std.testing.allocator.dupe(u8, "[{\"name\":\"each\",\"category\":\"host\",\"description\":\"Iterate.\",\"returns\":{\"literal\":\"done\"},\"params\":[{\"name\":\"item\",\"role\":\"binding\"}]}]");
+    _ = try lr.loadVocabulary(bytes, null);
+    @memset(bytes, 'x');
+    std.testing.allocator.free(bytes);
+
+    const op = lr.registry.getOperation("each") orelse return error.MissingOperation;
+    try std.testing.expectEqualStrings("host", op.category orelse "");
+    try std.testing.expectEqualStrings("Iterate.", op.description);
+    try std.testing.expectEqualStrings("item", op.signature.params[0].name);
+    try std.testing.expectEqualStrings("done", op.signature.returns.literal);
+    try std.testing.expect(lr.registry.getOperation("each") != null);
 }
 
 test "collectMatching classifies a keyword-category op" {

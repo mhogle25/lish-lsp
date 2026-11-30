@@ -1085,6 +1085,45 @@ test "definition on a builtin returns null" {
     try std.testing.expect(std.mem.find(u8, out, "\"result\":null") != null);
 }
 
+test "a position too big for u32, or past its line's end, gets a reply instead of a crash" {
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
+    var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
+    defer server.deinit();
+    server.state = .initialized;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    try server.handle(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///b.lish","languageId":"lish","version":1,"text":"(+ 1 2)\nsay 3"}}}
+    , arena.allocator());
+
+    const requests = [_][]const u8{
+        \\{"jsonrpc":"2.0","id":21,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///b.lish"},"position":{"line":4294967296,"character":0}}}
+        ,
+        \\{"jsonrpc":"2.0","id":21,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///b.lish"},"position":{"line":0,"character":4294967296}}}
+        ,
+        \\{"jsonrpc":"2.0","id":21,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///b.lish"},"position":{"line":0,"character":4294967295}}}
+        ,
+        \\{"jsonrpc":"2.0","id":21,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///b.lish"},"position":{"line":4294967295,"character":4294967295}}}
+        ,
+    };
+    for (requests) |request| {
+        out_writer = std.Io.Writer.fixed(&out_buffer);
+        try server.handle(request, arena.allocator());
+        try std.testing.expect(std.mem.find(u8, out_writer.buffered(), "\"id\":21,\"result\":null") != null);
+    }
+
+    out_writer = std.Io.Writer.fixed(&out_buffer);
+    try server.handle(
+        \\{"jsonrpc":"2.0","id":22,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///b.lish"},"position":{"line":0,"character":9}}}
+    , arena.allocator());
+    try std.testing.expect(std.mem.find(u8, out_writer.buffered(), "\"id\":22,\"result\":null") != null);
+}
+
 test "definition on an unknown document returns null" {
     var out_buf: [4096]u8 = undefined;
     var out_writer = std.Io.Writer.fixed(&out_buf);

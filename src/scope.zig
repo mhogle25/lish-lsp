@@ -287,7 +287,7 @@ test "a binding past the sixteenth argument is still in scope" {
     try vocabulary.writer.writeAll("[{\"name\":\"wide\",\"params\":[");
     for (0..17) |number| try vocabulary.writer.print("{{\"name\":\"v{d}\"}},", .{number});
     try vocabulary.writer.writeAll("{\"name\":\"name\",\"role\":\"binding\"},{\"name\":\"body\",\"role\":\"body\"}]}]");
-    _ = try registry.loadVocabulary(vocabulary.written());
+    _ = try registry.loadVocabulary(vocabulary.written(), null);
 
     const source = "wide 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 x (+ :x 1)";
     const root = try parser.parse(a, source);
