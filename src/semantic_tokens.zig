@@ -154,7 +154,7 @@ pub fn deltaEncode(tokens: []const Token, line_table: LineTable, allocator: Allo
     var prev_char: u32 = 0;
     for (tokens) |token| {
         const pos = line_table.position(token.start);
-        const length = token.end - token.start;
+        const length = diagnostics_mod.utf16Length(line_table.source[token.start..token.end]);
 
         const delta_line = pos.line - prev_line;
         const delta_char = if (delta_line == 0) pos.character - prev_char else pos.character;
@@ -350,4 +350,16 @@ test "empty source returns no tokens" {
 
     const tokens = try encodeStd("", a);
     try testing.expectEqual(@as(usize, 0), tokens.len);
+}
+
+test "token starts and lengths count UTF-16 units, so an emoji is two and a CJK character one" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const tokens = try encodeStd("concat \"\u{e9}\u{1f600}\" \"b\"\nconcat \"\u{4e2d}\" 1", arena.allocator());
+
+    const string_type: u32 = 1;
+    try testing.expectEqualSlices(u32, &.{ 0, 7, 5, string_type, 0 }, tokens[5..10]);
+    try testing.expectEqualSlices(u32, &.{ 0, 6, 3, string_type, 0 }, tokens[10..15]);
+    try testing.expectEqualSlices(u32, &.{ 0, 7, 3, string_type, 0 }, tokens[20..25]);
+    try testing.expectEqualSlices(u32, &.{ 0, 4, 1 }, tokens[25..28]);
 }

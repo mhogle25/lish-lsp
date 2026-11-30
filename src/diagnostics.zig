@@ -83,29 +83,38 @@ fn macroError(e: lish.macro_parser.MacroError) Diagnostic {
     return .{ .start_byte = e.start, .end_byte = e.end, .severity = .err, .message = e.message };
 }
 
-/// Maps byte offsets to (line, column) by remembering the byte offset of each
-/// line's first byte. Built once per document parse, reused for every span.
+/// Maps byte offsets to LSP positions (line, UTF-16 character) and back, by
+/// remembering where each line starts. Built once per document parse, reused for every span.
 pub const LineTable = struct {
     source: []const u8,
     /// Index i holds the byte offset where line i begins. Always has at least
     /// one entry (line 0 starts at byte 0).
     line_starts: []const u32,
+    /// Index i: line i is all ASCII, so its bytes and UTF-16 units line up.
+    ascii_lines: []const bool,
 
     pub fn build(source: []const u8, allocator: Allocator) Allocator.Error!LineTable {
         var starts: std.ArrayList(u32) = .empty;
-        try starts.append(allocator, 0);
-        for (source, 0..) |c, i| {
-            if (c == '\n' and i + 1 <= std.math.maxInt(u32)) {
-                try starts.append(allocator, @intCast(i + 1));
-            }
+        var ascii_lines: std.ArrayList(bool) = .empty;
+
+        var line_start: usize = 0;
+        while (true) {
+            const line_end = std.mem.findScalarPos(u8, source, line_start, '\n') orelse source.len;
+            try starts.append(allocator, @intCast(line_start));
+            try ascii_lines.append(allocator, isAsciiText(source[line_start..line_end]));
+            if (line_end == source.len) break;
+            line_start = line_end + 1;
         }
-        return .{ .source = source, .line_starts = try starts.toOwnedSlice(allocator) };
+
+        return .{
+            .source = source,
+            .line_starts = try starts.toOwnedSlice(allocator),
+            .ascii_lines = try ascii_lines.toOwnedSlice(allocator),
+        };
     }
 
-    /// Translate a byte offset to {line, character}. `character` here is byte
-    /// offset within the line; for ASCII sources this also equals the UTF-16
-    /// code-unit offset the LSP spec demands. Non-ASCII source will report
-    /// slightly off positions until we add proper UTF-16 counting.
+    /// Translate a byte offset to {line, character}, with `character` in UTF-16
+    /// code units, as the LSP spec counts it.
     pub fn position(table: LineTable, byte: u32) Position {
         var lo: usize = 0;
         var hi: usize = table.line_starts.len;
@@ -114,18 +123,21 @@ pub const LineTable = struct {
             if (table.line_starts[mid] <= byte) lo = mid + 1 else hi = mid;
         }
         const line_index: u32 = @intCast(lo - 1);
-        const col = byte - table.line_starts[line_index];
-        return .{ .line = line_index, .character = col };
+        const line_start = table.line_starts[line_index];
+        const character = if (table.ascii_lines[line_index]) byte - line_start else utf16Length(table.source[line_start..byte]);
+        return .{ .line = line_index, .character = character };
     }
 
     /// Translate an LSP {line, character} back to a byte offset. The inverse of
     /// `position`. A line past the end clamps to the last line, and a character
-    /// past the line's end to its end, as the LSP spec says. As with `position`,
-    /// `character` is treated as a byte column, which matches for ASCII source.
+    /// past the line's end to its end, as the LSP spec says. A character inside
+    /// an emoji's surrogate pair lands on the emoji's start.
     pub fn byteAt(table: LineTable, line: u32, character: u32) u32 {
         const line_index = @min(line, table.line_starts.len - 1);
         const line_start = table.line_starts[line_index];
-        return line_start + @min(character, table.lineEnd(line_index) - line_start);
+        const line_end = table.lineEnd(line_index);
+        if (table.ascii_lines[line_index]) return line_start + @min(character, line_end - line_start);
+        return line_start + byteOfUnit(table.source[line_start..line_end], character);
     }
 
     fn lineEnd(table: LineTable, line_index: usize) u32 {
@@ -141,6 +153,38 @@ pub const Position = struct {
     line: u32,
     character: u32,
 };
+
+fn isAsciiText(text: []const u8) bool {
+    // OR-ing every byte, with no early exit, lets the compiler check many bytes at once.
+    var bits: u8 = 0;
+    for (text) |byte| bits |= byte;
+    return std.ascii.isAscii(bits);
+}
+
+/// UTF-16 code units in `text`, as the LSP counts a position's `character`.
+pub fn utf16Length(text: []const u8) u32 {
+    var units: u32 = 0;
+    for (text) |byte| units += utf16UnitsStartingAt(byte);
+    return units;
+}
+
+fn byteOfUnit(line: []const u8, unit: u32) u32 {
+    var units: u32 = 0;
+    for (line, 0..) |byte, index| {
+        const width = utf16UnitsStartingAt(byte);
+        if (units + width > unit) return @intCast(index);
+        units += width;
+    }
+    return @intCast(line.len);
+}
+
+fn utf16UnitsStartingAt(byte: u8) u32 {
+    const sequence_length = std.unicode.utf8ByteSequenceLength(byte) catch |err| switch (err) {
+        // A continuation byte is counted with the character it continues.
+        error.Utf8InvalidStartByte => return 0,
+    };
+    return if (sequence_length == 4) 2 else 1;
+}
 
 test "collect finds top-level syntax error" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -270,4 +314,29 @@ test "byteAt clamps a character past the line's end to the end, before a newline
     try std.testing.expectEqual(@as(u32, 7), table.byteAt(9, 0));
     try std.testing.expectEqual(@as(u32, 2), table.byteAt(0, std.math.maxInt(u32)));
     try std.testing.expectEqual(@as(u32, 9), table.byteAt(std.math.maxInt(u32), std.math.maxInt(u32)));
+}
+
+test "position and byteAt count UTF-16 units: an accented letter and a CJK character are one, an emoji is two" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const source = "\u{e9}\u{4e2d}\u{1f600}x\nab";
+    const table = try LineTable.build(source, arena.allocator());
+
+    const positions = [_]struct { byte: u32, character: u32 }{
+        .{ .byte = 0, .character = 0 },
+        .{ .byte = 2, .character = 1 },
+        .{ .byte = 5, .character = 2 },
+        .{ .byte = 9, .character = 4 },
+        .{ .byte = 10, .character = 5 },
+    };
+    for (positions) |expected| {
+        try std.testing.expectEqual(Position{ .line = 0, .character = expected.character }, table.position(expected.byte));
+        try std.testing.expectEqual(expected.byte, table.byteAt(0, expected.character));
+    }
+    try std.testing.expectEqual(Position{ .line = 1, .character = 1 }, table.position(12));
+
+    try std.testing.expectEqual(@as(u32, 5), table.byteAt(0, 3));
+    try std.testing.expectEqual(@as(u32, 10), table.byteAt(0, 99));
+    try std.testing.expectEqual(@as(u32, 12), table.byteAt(1, 1));
+    try std.testing.expectEqual(@as(u32, 4), utf16Length(source[0..9]));
 }

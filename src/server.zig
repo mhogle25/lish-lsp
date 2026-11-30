@@ -1124,6 +1124,32 @@ test "a position too big for u32, or past its line's end, gets a reply instead o
     try std.testing.expect(std.mem.find(u8, out_writer.buffered(), "\"id\":22,\"result\":null") != null);
 }
 
+test "a position after an emoji is counted in UTF-16 units" {
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
+    var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
+    defer server.deinit();
+    server.state = .initialized;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    try server.handle(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///e.lish","languageId":"lish","version":1,"text":"say \"\ud83d\ude00\" (concat \"a\" \"b\")"}}}
+    , arena.allocator());
+
+    out_writer = std.Io.Writer.fixed(&out_buffer);
+    try server.handle(
+        \\{"jsonrpc":"2.0","id":23,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///e.lish"},"position":{"line":0,"character":11}}}
+    , arena.allocator());
+    const reply = out_writer.buffered();
+    try std.testing.expect(std.mem.find(u8, reply, "\"id\":23") != null);
+    try std.testing.expect(std.mem.find(u8, reply, "concat") != null);
+    try std.testing.expect(std.mem.find(u8, reply, "\"range\":{\"start\":{\"line\":0,\"character\":10},\"end\":{\"line\":0,\"character\":16}}") != null);
+}
+
 test "definition on an unknown document returns null" {
     var out_buf: [4096]u8 = undefined;
     var out_writer = std.Io.Writer.fixed(&out_buf);
