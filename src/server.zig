@@ -147,7 +147,7 @@ pub const Server = struct {
         if (server.index == null) server.index = WorkspaceIndex.init(server.allocator);
         const index = &server.index.?;
         if (server.index_dirty) {
-            try index.build(server.io, server.allocator, server.roots.items, &server.documents);
+            try index.build(server.io, server.allocator, server.roots.items, &server.documents, NAME, server.log);
             server.index_dirty = false;
         }
         return index;

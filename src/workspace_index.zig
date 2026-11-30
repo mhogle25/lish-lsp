@@ -15,6 +15,7 @@
 const std = @import("std");
 const lish = @import("lish");
 const snippet = @import("snippet.zig");
+const core = @import("server_core.zig");
 const uri = @import("uri.zig");
 const document_store = @import("document_store.zig");
 
@@ -120,7 +121,8 @@ pub const WorkspaceIndex = struct {
     /// every `.lishmacro` on disk under `roots` that is not already open. `gpa`
     /// is a general allocator; build owns a transient arena it resets per file,
     /// so peak transient memory is one file's parse, not the whole workspace's.
-    pub fn build(self: *WorkspaceIndex, io: std.Io, gpa: Allocator, roots: []const []const u8, store: *DocumentStore) Allocator.Error!void {
+    /// Anything the scan skips (an unreadable file or folder, the depth or entry limit) is logged to `log` under `name`.
+    pub fn build(self: *WorkspaceIndex, io: std.Io, gpa: Allocator, roots: []const []const u8, store: *DocumentStore, name: []const u8, log: *std.Io.Writer) Allocator.Error!void {
         self.clear();
 
         var transient = std.heap.ArenaAllocator.init(gpa);
@@ -140,9 +142,9 @@ pub const WorkspaceIndex = struct {
             _ = transient.reset(.retain_capacity);
         }
 
-        for (roots) |root| self.scanRoot(io, gpa, root, &open_uris) catch |err| switch (err) {
+        for (roots) |root| self.scanRoot(io, gpa, root, &open_uris, name, log) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => continue,
+            else => core.logLine(log, "{s}: stopped scanning '{s}': {s}\n", .{ name, root, @errorName(err) }),
         };
     }
 
@@ -157,8 +159,12 @@ pub const WorkspaceIndex = struct {
         gpa: Allocator,
         root: []const u8,
         open_uris: *std.StringHashMapUnmanaged(void),
+        name: []const u8,
+        log: *std.Io.Writer,
     ) !void {
-        var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
+        var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| {
+            return core.logLine(log, "{s}: cannot scan '{s}': {s}\n", .{ name, root, @errorName(err) });
+        };
         defer dir.close(io);
 
         var walker = try dir.walkSelectively(gpa);
@@ -167,18 +173,29 @@ pub const WorkspaceIndex = struct {
         var file_arena = std.heap.ArenaAllocator.init(gpa);
         defer file_arena.deinit();
 
+        var too_deep: usize = 0;
+        defer if (too_deep > 0) core.logLine(log, "{s}: {d} folders under '{s}' are deeper than {d} levels and were not scanned\n", .{ name, too_deep, root, MAX_DEPTH });
+
         var visited: usize = 0;
         while (try walker.next(io)) |entry| {
             visited += 1;
-            if (visited > MAX_ENTRIES_PER_ROOT) return;
+            if (visited > MAX_ENTRIES_PER_ROOT) {
+                return core.logLine(log, "{s}: stopped scanning '{s}' after {d} entries; macros past them have no go-to-definition\n", .{ name, root, MAX_ENTRIES_PER_ROOT });
+            }
 
             switch (entry.kind) {
                 .directory => {
                     if (shouldSkipDir(entry.basename)) continue;
-                    if (entry.depth() >= MAX_DEPTH) continue;
+                    if (entry.depth() >= MAX_DEPTH) {
+                        too_deep += 1;
+                        continue;
+                    }
                     walker.enter(io, entry) catch |err| switch (err) {
                         error.OutOfMemory => return error.OutOfMemory,
-                        else => continue,
+                        else => {
+                            core.logLine(log, "{s}: cannot open '{s}/{s}': {s}\n", .{ name, root, entry.path, @errorName(err) });
+                            continue;
+                        },
                     };
                 },
                 .file => {
@@ -191,7 +208,10 @@ pub const WorkspaceIndex = struct {
                     if (open_uris.contains(file_uri)) continue;
                     const source = entry.dir.readFileAlloc(io, entry.basename, scratch, .limited(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
                         error.OutOfMemory => return error.OutOfMemory,
-                        else => continue,
+                        else => {
+                            core.logLine(log, "{s}: cannot read '{s}': {s}\n", .{ name, full_path, @errorName(err) });
+                            continue;
+                        },
                     };
                     try self.indexSource(scratch, file_uri, source);
                 },
@@ -344,7 +364,9 @@ test "build scans .lishmacro files on disk" {
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
-    try index.build(io, a, &.{root}, &store);
+    var test_log_buffer: [1024]u8 = undefined;
+    var test_log = std.Io.Writer.fixed(&test_log_buffer);
+    try index.build(io, a, &.{root}, &store, "test", &test_log);
 
     const def = index.lookup("double") orelse return error.NotFound;
     try testing.expect(std.mem.endsWith(u8, def.uri, "lib.lishmacro"));
@@ -374,7 +396,9 @@ test "build prefers an open document over its on-disk copy" {
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
-    try index.build(io, a, &.{root}, &store);
+    var test_log_buffer: [1024]u8 = undefined;
+    var test_log = std.Io.Writer.fixed(&test_log_buffer);
+    try index.build(io, a, &.{root}, &store, "test", &test_log);
 
     try testing.expect(index.lookup("onlyopen") != null);
     try testing.expect(index.lookup("onlyondisk") == null);
@@ -392,16 +416,77 @@ test "build never drops a macro file: it indexes it or fails with OutOfMemory" {
     var store = DocumentStore.init(testing.allocator);
     defer store.deinit();
 
+    var test_log_buffer: [1024]u8 = undefined;
+    var test_log = std.Io.Writer.fixed(&test_log_buffer);
     var fail_index: usize = 0;
     while (true) : (fail_index += 1) {
         var index = WorkspaceIndex.init(testing.allocator);
         defer index.deinit();
         var fail_once = lish.fail_once.FailOnceAllocator.init(testing.allocator, fail_index);
-        index.build(io, fail_once.allocator(), &.{root}, &store) catch |err| {
+        index.build(io, fail_once.allocator(), &.{root}, &store, "test", &test_log) catch |err| {
             try testing.expectEqual(error.OutOfMemory, err);
             continue;
         };
         try testing.expect(index.lookup("strike") != null);
         if (!fail_once.failed) break;
     }
+}
+
+test "the scan logs what it skips: a root it can't open, a file too big to read, folders past the depth limit" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const oversized = try testing.allocator.alloc(u8, lish.MACRO_FILE_MAX_SIZE + 1);
+    defer testing.allocator.free(oversized);
+    @memset(oversized, ' ');
+    try tmp.dir.writeFile(io, .{ .sub_path = "huge.lishmacro", .data = oversized });
+    var deep_path: std.ArrayList(u8) = .empty;
+    defer deep_path.deinit(testing.allocator);
+    for (0..MAX_DEPTH + 1) |_| try deep_path.appendSlice(testing.allocator, "d/");
+    try tmp.dir.createDirPath(io, deep_path.items);
+    const deep_file = try std.mem.concat(testing.allocator, u8, &.{ deep_path.items, "deep.lishmacro" });
+    defer testing.allocator.free(deep_file);
+    try tmp.dir.writeFile(io, .{ .sub_path = deep_file, .data = "deep x | :x ;\n" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+
+    var store = DocumentStore.init(testing.allocator);
+    defer store.deinit();
+    var index = WorkspaceIndex.init(testing.allocator);
+    defer index.deinit();
+    var log_buffer: [4096]u8 = undefined;
+    var log = std.Io.Writer.fixed(&log_buffer);
+    try index.build(io, testing.allocator, &.{ "/no/such/root", root }, &store, "test", &log);
+
+    const logged = log.buffered();
+    try testing.expect(std.mem.find(u8, logged, "test: cannot scan '/no/such/root': FileNotFound\n") != null);
+    try testing.expect(std.mem.find(u8, logged, "huge.lishmacro': StreamTooLong\n") != null);
+    try testing.expect(std.mem.find(u8, logged, "test: 1 folders under '") != null);
+    try testing.expect(std.mem.find(u8, logged, "are deeper than 16 levels and were not scanned\n") != null);
+    try testing.expect(index.lookup("deep") == null);
+}
+
+test "the scan logs where it stopped when a root holds more entries than the limit" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var name_buffer: [32]u8 = undefined;
+    for (0..MAX_ENTRIES_PER_ROOT + 1) |number| {
+        const file_name = try std.fmt.bufPrint(&name_buffer, "f{d}", .{number});
+        try tmp.dir.writeFile(io, .{ .sub_path = file_name, .data = "" });
+    }
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+
+    var store = DocumentStore.init(testing.allocator);
+    defer store.deinit();
+    var index = WorkspaceIndex.init(testing.allocator);
+    defer index.deinit();
+    var log_buffer: [1024]u8 = undefined;
+    var log = std.Io.Writer.fixed(&log_buffer);
+    try index.build(io, testing.allocator, &.{root}, &store, "test", &log);
+
+    const expected = try std.fmt.allocPrint(testing.allocator, "test: stopped scanning '{s}' after {d} entries; macros past them have no go-to-definition\n", .{ root, MAX_ENTRIES_PER_ROOT });
+    defer testing.allocator.free(expected);
+    try testing.expectEqualStrings(expected, log.buffered());
 }

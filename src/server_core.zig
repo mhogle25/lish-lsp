@@ -357,14 +357,13 @@ pub fn loadVocabularies(
     return total;
 }
 
-/// Read `path` and merge its ops, returning the count merged. A `required` file
-/// (explicit setting) logs on read failure; an optional (auto-discovered) file
-/// that is simply absent is skipped silently. Malformed JSON always logs.
+/// Read `path` and merge its ops, returning the count merged. Every failure is logged, except
+/// an auto-discovered (not `required`) file that is simply absent.
 pub fn mergeVocabularyFile(name: []const u8, io: std.Io, log: *std.Io.Writer, registry: *LishRegistry, scratch: std.mem.Allocator, path: []const u8, required: bool) std.mem.Allocator.Error!usize {
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(VOCABULARY_MAX_SIZE)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            if (required) logLine(log, "{s}: cannot read vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
+            if (required or err != error.FileNotFound) logLine(log, "{s}: cannot read vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
             return 0;
         },
     };
@@ -519,4 +518,27 @@ test "mergeVocabularyFile merges a file's ops or fails with OutOfMemory, never a
         try std.testing.expectEqual(@as(usize, 1), merged);
         if (!fail_once.failed) break;
     }
+}
+
+test "an auto-discovered vocabulary that is missing stays quiet; one that exists but can't be read is logged" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, PROJECT_VOCABULARY_FILE);
+    const directory = try tmp.dir.realPathFileAlloc(io, PROJECT_VOCABULARY_FILE, std.testing.allocator);
+    defer std.testing.allocator.free(directory);
+
+    var registry = try LishRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    var log_buffer: [512]u8 = undefined;
+    var log = std.Io.Writer.fixed(&log_buffer);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), try mergeVocabularyFile("test", io, &log, &registry, arena.allocator(), "/no/such/lish.ops.json", false));
+    try std.testing.expectEqualStrings("", log.buffered());
+
+    try std.testing.expectEqual(@as(usize, 0), try mergeVocabularyFile("test", io, &log, &registry, arena.allocator(), directory, false));
+    const expected = try std.fmt.allocPrint(arena.allocator(), "test: cannot read vocabulary '{s}': IsDir\n", .{directory});
+    try std.testing.expectEqualStrings(expected, log.buffered());
 }

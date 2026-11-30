@@ -17,8 +17,6 @@ const Signature = lish.Signature;
 const Param = lish.Param;
 const LishRegistry = lish_registry.LishRegistry;
 
-const MAX_PARAMS = 16;
-
 /// Collect the binding names in scope at `cursor` within an expression tree,
 /// innermost first. Names are slices into the source the tree was parsed from.
 pub fn collect(
@@ -123,10 +121,11 @@ fn collectBindings(
         return;
     }
 
-    var roles: [MAX_PARAMS]Param.Role = undefined;
-    assignRoles(signature.params, args.len, &roles);
+    const roles = try allocator.alloc(Param.Role, args.len);
+    defer allocator.free(roles);
+    assignRoles(signature.params, args.len, roles);
     var i: usize = 0;
-    while (i < k and i < MAX_PARAMS) : (i += 1) {
+    while (i < k) : (i += 1) {
         if (roles[i] == .binding) try appendArg(args[i], names, allocator);
     }
 }
@@ -275,4 +274,24 @@ test "non-binding op contributes nothing" {
     const source = "(+ 1 (* 2 3))";
     const names = try namesAt(source, 8, a);
     try testing.expectEqual(@as(usize, 0), names.len);
+}
+
+test "a binding past the sixteenth argument is still in scope" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var registry = try LishRegistry.init(a);
+    defer registry.deinit();
+
+    var vocabulary: std.Io.Writer.Allocating = .init(a);
+    try vocabulary.writer.writeAll("[{\"name\":\"wide\",\"params\":[");
+    for (0..17) |number| try vocabulary.writer.print("{{\"name\":\"v{d}\"}},", .{number});
+    try vocabulary.writer.writeAll("{\"name\":\"name\",\"role\":\"binding\"},{\"name\":\"body\",\"role\":\"body\"}]}]");
+    _ = try registry.loadVocabulary(vocabulary.written());
+
+    const source = "wide 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 x (+ :x 1)";
+    const root = try parser.parse(a, source);
+    const cursor: u32 = @intCast(std.mem.findLast(u8, source, ":x").? + 1);
+    const names = try collect(root, cursor, &registry, a);
+    try testing.expect(has(names, "x"));
 }
