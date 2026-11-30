@@ -14,6 +14,7 @@ const lish = @import("lish");
 const lish_registry = @import("lish_registry.zig");
 const workspace_index = @import("workspace_index.zig");
 const scope = @import("scope.zig");
+const macro_walk = @import("macro_walk.zig");
 
 const Allocator = std.mem.Allocator;
 const LishRegistry = lish_registry.LishRegistry;
@@ -140,12 +141,7 @@ fn scopeCompletion(
         },
         .macro => {
             const module = try lish.macro_parser.parseMacroModule(allocator, source);
-            for (module.macros) |node| {
-                const macro = switch (node) {
-                    .macro => |m| m,
-                    .err => continue,
-                };
-                if (cursor < macro.body.position.start or cursor > macro.body.position.end) continue;
+            if (macro_walk.bodyHolding(module, cursor)) |macro| {
                 for (macro.parameters) |param_node| {
                     const param = switch (param_node) {
                         .valid => |p| p,

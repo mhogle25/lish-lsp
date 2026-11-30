@@ -14,6 +14,7 @@
 const std = @import("std");
 const lish = @import("lish");
 const ast_walk = @import("ast_walk.zig");
+const sorting = @import("sorting.zig");
 const macro_walk = @import("macro_walk.zig");
 const diagnostics_mod = @import("diagnostics.zig");
 const lish_registry = @import("lish_registry.zig");
@@ -59,10 +60,6 @@ pub const Token = struct {
     type_index: u32,
     modifiers: u32 = 0,
 };
-
-fn lessByStart(_: void, a: Token, b: Token) bool {
-    return a.start < b.start;
-}
 
 /// Map a structural role to an LSP token type. Operators consult the registry:
 /// a keyword-category builtin reads as a keyword, other builtins as functions,
@@ -139,7 +136,7 @@ pub fn collect(
         try tokens.append(allocator, .{ .start = comment.start, .end = comment.end, .type_index = TYPE_COMMENT });
     }
 
-    std.mem.sort(Token, tokens.items, {}, lessByStart);
+    sorting.sortByStart(Token, tokens.items);
     return tokens.toOwnedSlice(allocator);
 }
 

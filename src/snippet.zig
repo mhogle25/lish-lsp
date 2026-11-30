@@ -7,25 +7,33 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-/// Write the `nth` placeholder ` ${n:param}` (escaped). Callers stream these
-/// after writing the name, so they can build from any param representation.
-pub fn writePlaceholder(w: *std.Io.Writer, n: usize, param: []const u8) std.Io.Writer.Error!void {
+/// Builds `name ${1:p1} ${2:p2} ...` one parameter at a time, so each caller keeps
+/// its own rule for which parameters get a placeholder. With none it is just `name`.
+pub const Builder = struct {
+    text: std.Io.Writer.Allocating,
+    next_number: usize,
+
+    pub fn init(allocator: Allocator, name: []const u8) Allocator.Error!Builder {
+        var text: std.Io.Writer.Allocating = .init(allocator);
+        text.writer.writeAll(name) catch return error.OutOfMemory;
+        return .{ .text = text, .next_number = 1 };
+    }
+
+    pub fn add(self: *Builder, param: []const u8) Allocator.Error!void {
+        writePlaceholder(&self.text.writer, self.next_number, param) catch return error.OutOfMemory;
+        self.next_number += 1;
+    }
+
+    pub fn finish(self: *Builder) []const u8 {
+        return self.text.written();
+    }
+};
+
+fn writePlaceholder(w: *std.Io.Writer, n: usize, param: []const u8) std.Io.Writer.Error!void {
     try w.writeAll(" ${");
     try w.print("{d}:", .{n});
     try writeEscaped(w, param);
     try w.writeByte('}');
-}
-
-/// Build the snippet body `name ${1:p1} ${2:p2} ...` from ordered parameter names.
-/// With no parameters it is just `name` (a plain insert).
-pub fn build(allocator: Allocator, name: []const u8, params: []const []const u8) Allocator.Error![]const u8 {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    const w = &out.writer;
-    w.writeAll(name) catch return error.OutOfMemory;
-    for (params, 1..) |param, n| {
-        writePlaceholder(w, n, param) catch return error.OutOfMemory;
-    }
-    return out.toOwnedSlice() catch return error.OutOfMemory;
 }
 
 fn writeEscaped(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
@@ -44,20 +52,26 @@ fn writeEscaped(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
 
 const testing = std.testing;
 
-test "build places a numbered placeholder per parameter" {
-    const s = try build(testing.allocator, "clamp", &.{ "lo", "hi", "x" });
-    defer testing.allocator.free(s);
-    try testing.expectEqualStrings("clamp ${1:lo} ${2:hi} ${3:x}", s);
+fn snippetOf(allocator: Allocator, name: []const u8, params: []const []const u8) ![]const u8 {
+    var builder = try Builder.init(allocator, name);
+    for (params) |param| try builder.add(param);
+    return builder.finish();
 }
 
-test "build with no parameters is the bare name" {
-    const s = try build(testing.allocator, "now", &.{});
-    defer testing.allocator.free(s);
-    try testing.expectEqualStrings("now", s);
+test "a numbered placeholder per added parameter" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("clamp ${1:lo} ${2:hi} ${3:x}", try snippetOf(arena.allocator(), "clamp", &.{ "lo", "hi", "x" }));
 }
 
-test "build escapes snippet metacharacters in parameter names" {
-    const s = try build(testing.allocator, "fuel", &.{"n|$off"});
-    defer testing.allocator.free(s);
-    try testing.expectEqualStrings("fuel ${1:n|\\$off}", s);
+test "no parameters is the bare name" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("now", try snippetOf(arena.allocator(), "now", &.{}));
+}
+
+test "snippet metacharacters in parameter names are escaped" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("fuel ${1:n|\\$off}", try snippetOf(arena.allocator(), "fuel", &.{"n|$off"}));
 }

@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const lish = @import("lish");
+const sorting = @import("sorting.zig");
 
 const Allocator = std.mem.Allocator;
 const ast = lish.ast;
@@ -57,7 +58,7 @@ pub fn collect(root: *const AstNode, allocator: Allocator) Allocator.Error![]Rol
     try appendInto(root, &spans, allocator);
 
     const items = try spans.toOwnedSlice(allocator);
-    std.mem.sort(RoleSpan, items, {}, lessByStart);
+    sorting.sortByStart(RoleSpan, items);
     return items;
 }
 
@@ -66,10 +67,6 @@ pub fn collect(root: *const AstNode, allocator: Allocator) Allocator.Error![]Rol
 /// and sort the combined set once.
 pub fn appendInto(root: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
     try walkNode(root, spans, allocator);
-}
-
-fn lessByStart(_: void, a: RoleSpan, b: RoleSpan) bool {
-    return a.start < b.start;
 }
 
 fn append(spans: *std.ArrayList(RoleSpan), allocator: Allocator, role: Role, node: *const AstNode) Allocator.Error!void {

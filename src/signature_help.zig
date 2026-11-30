@@ -10,6 +10,7 @@ const std = @import("std");
 const lish = @import("lish");
 const lish_registry = @import("lish_registry.zig");
 const ast_walk = @import("ast_walk.zig");
+const macro_walk = @import("macro_walk.zig");
 const Language = @import("semantic_tokens.zig").Language;
 
 const Allocator = std.mem.Allocator;
@@ -24,9 +25,23 @@ pub const Help = struct {
     active: u32,
 };
 
+const Operation = lish.Operation;
+const Macro = lish.Macro;
+
+const Definition = union(enum) {
+    operation: Operation,
+    macro: *const Macro,
+};
+
 const Call = struct {
     name: []const u8,
+    definition: Definition,
     active: u32,
+};
+
+const Rendered = struct {
+    label: []const u8,
+    params: []const []const u8,
 };
 
 /// Compute signature help at byte offset `cursor`, or null if the cursor is not
@@ -43,37 +58,41 @@ pub fn at(
         .macro => try findMacroCall(source, cursor, registry, allocator),
     };
     const call = found orelse return null;
+    const rendered = switch (call.definition) {
+        .operation => |op| try renderOperation(allocator, op, call.name),
+        .macro => |macro| try renderMacro(allocator, macro),
+    };
 
+    const active: u32 = if (rendered.params.len == 0) 0 else @min(call.active, @as(u32, @intCast(rendered.params.len - 1)));
+    return .{ .label = rendered.label, .params = rendered.params, .active = active };
+}
+
+fn renderOperation(allocator: Allocator, op: Operation, name: []const u8) Allocator.Error!Rendered {
     var label: std.Io.Writer.Allocating = .init(allocator);
-    var params: []const []const u8 = &.{};
+    op.signature.render(&label.writer, name) catch return error.OutOfMemory;
+    const params = try allocator.alloc([]const u8, op.signature.params.len);
+    for (op.signature.params, 0..) |param, i| params[i] = param.name;
+    return .{ .label = label.written(), .params = params };
+}
 
-    if (registry.registry.getOperation(call.name)) |op| {
-        op.signature.render(&label.writer, call.name) catch return error.OutOfMemory;
-        const names = try allocator.alloc([]const u8, op.signature.params.len);
-        for (op.signature.params, 0..) |param, i| names[i] = param.name;
-        params = names;
-    } else if (registry.registry.getMacro(call.name)) |macro| {
-        macro.writeSignature(&label.writer) catch return error.OutOfMemory;
-        const names = try allocator.alloc([]const u8, macro.parameters.len);
-        for (macro.parameters, 0..) |param, i| names[i] = param.id;
-        params = names;
-    } else return null;
+fn renderMacro(allocator: Allocator, macro: *const Macro) Allocator.Error!Rendered {
+    var label: std.Io.Writer.Allocating = .init(allocator);
+    macro.writeSignature(&label.writer) catch return error.OutOfMemory;
+    const params = try allocator.alloc([]const u8, macro.parameters.len);
+    for (macro.parameters, 0..) |param, i| params[i] = param.id;
+    return .{ .label = label.written(), .params = params };
+}
 
-    const active: u32 = if (params.len == 0) 0 else @min(call.active, @as(u32, @intCast(params.len - 1)));
-    return .{ .label = label.written(), .params = params, .active = active };
+fn definitionOf(registry: *const LishRegistry, name: []const u8) ?Definition {
+    if (registry.registry.getOperation(name)) |op| return .{ .operation = op };
+    if (registry.registry.getMacro(name)) |macro| return .{ .macro = macro };
+    return null;
 }
 
 fn findMacroCall(source: []const u8, cursor: u32, registry: *const LishRegistry, allocator: Allocator) Allocator.Error!?Call {
     const module = try lish.macro_parser.parseMacroModule(allocator, source);
-    for (module.macros) |node| {
-        const macro = switch (node) {
-            .macro => |m| m,
-            .err => continue,
-        };
-        if (cursor < macro.body.position.start or cursor > macro.body.position.end) continue;
-        return findCall(macro.body, cursor, registry);
-    }
-    return null;
+    const macro = macro_walk.bodyHolding(module, cursor) orelse return null;
+    return findCall(macro.body, cursor, registry);
 }
 
 fn findCall(node: *const AstNode, cursor: u32, registry: *const LishRegistry) ?Call {
@@ -93,8 +112,8 @@ fn findCall(node: *const AstNode, cursor: u32, registry: *const LishRegistry) ?C
             // This call applies once the cursor is past the op name (in the args).
             if (cursor > expr.id.position.end) {
                 if (ast_walk.bareIdentifierName(expr.id)) |name| {
-                    if (registry.registry.getOperation(name) != null or registry.registry.getMacro(name) != null) {
-                        return .{ .name = name, .active = activeParam(expr.args, cursor) };
+                    if (definitionOf(registry, name)) |definition| {
+                        return .{ .name = name, .definition = definition, .active = activeParam(expr.args, cursor) };
                     }
                 }
             }
@@ -227,4 +246,37 @@ test "in a macro module, help comes from the macro whose body holds the cursor" 
     const help = (try at(source, cursor, &registry, .macro, a)) orelse return error.NoHelp;
     try testing.expectEqualStrings("clamp v lo hi", help.label);
     try testing.expectEqual(@as(u32, 1), help.active);
+}
+
+test "findCall returns the operation it matched" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var registry = try LishRegistry.init(a);
+    defer registry.deinit();
+
+    const source = "(+ 1 ";
+    const root = try lish.parser.parse(a, source);
+    const call = findCall(root, @intCast(source.len), &registry) orelse return error.NoCall;
+    try testing.expectEqualStrings("+", call.name);
+    try testing.expectEqual(@as(u32, 1), call.active);
+    try testing.expect(call.definition == .operation);
+    const op = registry.registry.getOperation("+").?;
+    try testing.expectEqualStrings(op.description, call.definition.operation.description);
+}
+
+test "findCall returns the macro it matched" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var registry = try LishRegistry.init(a);
+    defer registry.deinit();
+
+    const source = "(clamp 0 10 ";
+    const root = try lish.parser.parse(a, source);
+    const call = findCall(root, @intCast(source.len), &registry) orelse return error.NoCall;
+    try testing.expect(call.definition == .macro);
+    try testing.expectEqual(registry.registry.getMacro("clamp").?, call.definition.macro);
+    const help = (try at(source, @intCast(source.len), &registry, .expression, a)) orelse return error.NoHelp;
+    try testing.expectEqualStrings("clamp v lo hi", help.label);
 }

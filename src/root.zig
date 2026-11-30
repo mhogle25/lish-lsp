@@ -17,9 +17,11 @@ pub const protocol = @import("protocol.zig");
 pub const document_store = @import("document_store.zig");
 pub const uri = @import("uri.zig");
 pub const server_core = @import("server_core.zig");
+pub const test_support = @import("test_support.zig");
 
 // lish analysis engines (operate on lish source + a registry).
 pub const ast_walk = @import("ast_walk.zig");
+pub const sorting = @import("sorting.zig");
 pub const macro_walk = @import("macro_walk.zig");
 pub const lish_registry = @import("lish_registry.zig");
 pub const scope = @import("scope.zig");

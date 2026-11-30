@@ -235,25 +235,19 @@ pub const LishRegistry = struct {
     /// Build an op's completion snippet: a placeholder per non-optional
     /// parameter (optionals are left for the user to add).
     fn opSnippet(self: *LishRegistry, op: Operation, name: []const u8) Allocator.Error![]const u8 {
-        var out: std.Io.Writer.Allocating = .init(self.registry.macroAllocator());
-        out.writer.writeAll(name) catch return error.OutOfMemory;
-        var n: usize = 1;
+        var builder = try snippet.Builder.init(self.registry.macroAllocator(), name);
         for (op.signature.params) |param| {
             if (param.arity == .optional) continue;
-            snippet.writePlaceholder(&out.writer, n, param.name) catch return error.OutOfMemory;
-            n += 1;
+            try builder.add(param.name);
         }
-        return out.written();
+        return builder.finish();
     }
 
     /// Build a macro's completion snippet: a placeholder per parameter.
     fn macroSnippet(self: *LishRegistry, macro: *const Macro, name: []const u8) Allocator.Error![]const u8 {
-        var out: std.Io.Writer.Allocating = .init(self.registry.macroAllocator());
-        out.writer.writeAll(name) catch return error.OutOfMemory;
-        for (macro.parameters, 1..) |param, n| {
-            snippet.writePlaceholder(&out.writer, n, param.id) catch return error.OutOfMemory;
-        }
-        return out.written();
+        var builder = try snippet.Builder.init(self.registry.macroAllocator(), name);
+        for (macro.parameters) |param| try builder.add(param.id);
+        return builder.finish();
     }
 
     /// Append every operation and macro whose name starts with `prefix` to

@@ -17,20 +17,6 @@ const Signature = lish.Signature;
 const Param = lish.Param;
 const LishRegistry = lish_registry.LishRegistry;
 
-/// Collect the binding names in scope at `cursor` within an expression tree,
-/// innermost first. Names are slices into the source the tree was parsed from.
-pub fn collect(
-    root: *const AstNode,
-    cursor: u32,
-    registry: *const LishRegistry,
-    allocator: Allocator,
-) Allocator.Error![]const []const u8 {
-    var names: std.ArrayList([]const u8) = .empty;
-    errdefer names.deinit(allocator);
-    try collectInto(root, cursor, registry, &names, allocator);
-    return names.toOwnedSlice(allocator);
-}
-
 /// Append the in-scope binding names at `cursor` to `names` (deduped). Lets a
 /// caller seed the list first (e.g. with macro head parameters).
 pub fn collectInto(
@@ -174,7 +160,9 @@ fn namesAt(source: []const u8, cursor: u32, allocator: Allocator) ![]const []con
     var registry = try LishRegistry.init(allocator);
     defer registry.deinit();
     const root = try parser.parse(allocator, source);
-    return collect(root, cursor, &registry, allocator);
+    var names: std.ArrayList([]const u8) = .empty;
+    try collectInto(root, cursor, &registry, &names, allocator);
+    return names.items;
 }
 
 fn has(names: []const []const u8, name: []const u8) bool {
@@ -287,6 +275,8 @@ test "a binding past the sixteenth argument is still in scope" {
     const source = "wide 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 x (+ :x 1)";
     const root = try parser.parse(a, source);
     const cursor: u32 = @intCast(std.mem.findLast(u8, source, ":x").? + 1);
-    const names = try collect(root, cursor, &registry, a);
+    var names_list: std.ArrayList([]const u8) = .empty;
+    try collectInto(root, cursor, &registry, &names_list, a);
+    const names = names_list.items;
     try testing.expect(has(names, "x"));
 }

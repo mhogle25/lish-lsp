@@ -9,11 +9,24 @@
 const std = @import("std");
 const lish = @import("lish");
 const ast_walk = @import("ast_walk.zig");
+const sorting = @import("sorting.zig");
 
 const Allocator = std.mem.Allocator;
 const macro_parser = lish.macro_parser;
 const AstMacroModule = macro_parser.AstMacroModule;
 const RoleSpan = ast_walk.RoleSpan;
+
+/// The macro whose body holds `cursor`, counting the body's end, where a call is still being typed.
+pub fn bodyHolding(module: AstMacroModule, cursor: u32) ?macro_parser.AstMacro {
+    for (module.macros) |node| {
+        const macro = switch (node) {
+            .macro => |m| m,
+            .err => continue,
+        };
+        if (cursor >= macro.body.position.start and cursor <= macro.body.position.end) return macro;
+    }
+    return null;
+}
 
 /// Walk a parsed macro module and return its role-tagged spans, sorted by start
 /// offset. `source` is needed only to confirm the `~` byte before a deferred
@@ -60,12 +73,8 @@ pub fn collect(module: AstMacroModule, source: []const u8, allocator: Allocator)
     }
 
     const items = try spans.toOwnedSlice(allocator);
-    std.mem.sort(RoleSpan, items, {}, lessByStart);
+    sorting.sortByStart(RoleSpan, items);
     return items;
-}
-
-fn lessByStart(_: void, a: RoleSpan, b: RoleSpan) bool {
-    return a.start < b.start;
 }
 
 // Tests

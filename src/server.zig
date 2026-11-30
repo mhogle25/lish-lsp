@@ -23,6 +23,7 @@ const workspace_index = lish_lsp.workspace_index;
 const uri_mod = lish_lsp.uri;
 const core = lish_lsp.server_core;
 const feature_encode = lish_lsp.feature_encode;
+const test_support = lish_lsp.test_support;
 const lsp = lish_lsp.lsp_types;
 
 pub const DocumentStore = document_store.DocumentStore;
@@ -36,6 +37,7 @@ pub const State = core.State;
 pub const ErrorCode = core.ErrorCode;
 const stringField = core.stringField;
 const versionField = core.versionField;
+const textDocumentOf = core.textDocumentOf;
 
 pub const Server = struct {
     pub const NAME = "lish-lsp";
@@ -209,30 +211,17 @@ pub const Server = struct {
     }
 
     fn handleDidOpen(server: *Server, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse return;
-        const uri = stringField(td, "uri") orelse return;
-        const text = stringField(td, "text") orelse return;
-        const version = versionField(td);
-        try server.documents.open(uri, text, version);
-        server.markIndexDirtyIfMacro(uri);
-        try server.publishDiagnostics(uri);
+        const opened = core.openedDocument(params) orelse return;
+        try server.documents.open(opened.uri, opened.text, opened.version);
+        server.markIndexDirtyIfMacro(opened.uri);
+        try server.publishDiagnostics(opened.uri);
     }
 
     fn handleDidChange(server: *Server, params: ?std.json.Value) !void {
-        const object = core.asObject(params) orelse return;
-        const text_document = core.objectField(object, "textDocument") orelse return;
-        const uri = stringField(text_document, "uri") orelse return;
-        const version = versionField(text_document);
-
-        const changes = core.arrayField(object, "contentChanges") orelse return;
-        if (changes.len == 0) return;
-
-        // We advertised full sync (kind 1): take the last change's `text`.
-        const text = stringField(core.asObject(changes[changes.len - 1]) orelse return, "text") orelse return;
-
-        try server.documents.replace(uri, text, version);
-        server.markIndexDirtyIfMacro(uri);
-        try server.publishDiagnostics(uri);
+        const changed = core.changedDocument(params) orelse return;
+        try server.documents.replace(changed.uri, changed.text, changed.version);
+        server.markIndexDirtyIfMacro(changed.uri);
+        try server.publishDiagnostics(changed.uri);
     }
 
     /// Parse the document and emit a publishDiagnostics notification.
@@ -349,47 +338,35 @@ pub const Server = struct {
     }
 
     fn handleHover(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse return server.sendNull(id);
-        const uri = stringField(td, "uri") orelse return server.sendNull(id);
-        const doc = server.documents.get(uri) orelse return server.sendNull(id);
-        const position = core.positionOf(params) orelse return server.sendNull(id);
-
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
         const a = arena.allocator();
 
-        const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
-        const cursor = line_table.byteAt(position.line, position.character);
-        if (cursor >= doc.text.len) return server.sendNull(id);
+        const located = (try core.documentCursor(&server.documents, params, a)) orelse return server.sendNull(id);
+        if (located.cursor >= located.source.len) return server.sendNull(id);
 
-        const registry = try server.registryFor(uri);
+        const registry = try server.registryFor(located.uri);
         const index = try server.ensureIndex();
-        const result = (switch (languageOf(uri)) {
-            .expression => try hover_mod.hoverAt(doc.text, cursor, registry, index, a),
-            .macro => try hover_mod.hoverAtMacro(doc.text, cursor, registry, index, a),
+        const result = (switch (languageOf(located.uri)) {
+            .expression => try hover_mod.hoverAt(located.source, located.cursor, registry, index, a),
+            .macro => try hover_mod.hoverAtMacro(located.source, located.cursor, registry, index, a),
         }) orelse return server.sendNull(id);
 
-        try server.sendResult(id, feature_encode.hover(result.markdown, line_table.position(result.start), line_table.position(result.end)));
+        try server.sendResult(id, feature_encode.hover(result.markdown, located.table.position(result.start), located.table.position(result.end)));
     }
 
     fn handleDefinition(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse return server.sendNull(id);
-        const uri = stringField(td, "uri") orelse return server.sendNull(id);
-        const doc = server.documents.get(uri) orelse return server.sendNull(id);
-        const position = core.positionOf(params) orelse return server.sendNull(id);
-
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
         const a = arena.allocator();
 
-        const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
-        const cursor = line_table.byteAt(position.line, position.character);
-        if (cursor >= doc.text.len) return server.sendNull(id);
+        const located = (try core.documentCursor(&server.documents, params, a)) orelse return server.sendNull(id);
+        if (located.cursor >= located.source.len) return server.sendNull(id);
 
         const index = try server.ensureIndex();
-        const location = (switch (languageOf(uri)) {
-            .expression => try definition_mod.defineExpression(doc.text, cursor, index, a),
-            .macro => try definition_mod.defineMacro(doc.text, cursor, uri, index, a),
+        const location = (switch (languageOf(located.uri)) {
+            .expression => try definition_mod.defineExpression(located.source, located.cursor, index, a),
+            .macro => try definition_mod.defineMacro(located.source, located.cursor, located.uri, index, a),
         }) orelse return server.sendNull(id);
 
         // The location's byte span is relative to its own document, which may be
@@ -418,45 +395,33 @@ pub const Server = struct {
     }
 
     fn handleCompletion(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
-        const uri = stringField(td, "uri") orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
-        const doc = server.documents.get(uri) orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
-        const position = core.positionOf(params) orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
-
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
         const a = arena.allocator();
 
-        const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
-        const cursor = line_table.byteAt(position.line, position.character);
-        if (cursor > doc.text.len) return server.sendResult(id, &[_]lsp.CompletionItem{});
+        const located = (try core.documentCursor(&server.documents, params, a)) orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
+        if (located.cursor > located.source.len) return server.sendResult(id, &[_]lsp.CompletionItem{});
 
-        const registry = try server.registryFor(uri);
+        const registry = try server.registryFor(located.uri);
         const index = try server.ensureIndex();
-        const result = (try completion_mod.collect(doc.text, cursor, registry, index, languageOf(uri), a)) orelse
+        const result = (try completion_mod.collect(located.source, located.cursor, registry, index, languageOf(located.uri), a)) orelse
             return server.sendResult(id, &[_]lsp.CompletionItem{});
 
         // The replaced word runs from where it begins to the cursor; the same
         // edit range applies to every item.
-        try server.sendResult(id, try feature_encode.completionList(a, result.items, line_table.position(result.replace_start), line_table.position(cursor)));
+        try server.sendResult(id, try feature_encode.completionList(a, result.items, located.table.position(result.replace_start), located.table.position(located.cursor)));
     }
 
     fn handleSignatureHelp(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse return server.sendNull(id);
-        const uri = stringField(td, "uri") orelse return server.sendNull(id);
-        const doc = server.documents.get(uri) orelse return server.sendNull(id);
-        const position = core.positionOf(params) orelse return server.sendNull(id);
-
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
         const a = arena.allocator();
 
-        const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
-        const cursor = line_table.byteAt(position.line, position.character);
-        if (cursor > doc.text.len) return server.sendNull(id);
+        const located = (try core.documentCursor(&server.documents, params, a)) orelse return server.sendNull(id);
+        if (located.cursor > located.source.len) return server.sendNull(id);
 
-        const registry = try server.registryFor(uri);
-        const help = (try signature_help_mod.at(doc.text, cursor, registry, languageOf(uri), a)) orelse
+        const registry = try server.registryFor(located.uri);
+        const help = (try signature_help_mod.at(located.source, located.cursor, registry, languageOf(located.uri), a)) orelse
             return server.sendNull(id);
 
         try server.sendResult(id, try feature_encode.signatureHelp(a, help));
@@ -479,10 +444,6 @@ pub const Server = struct {
     }
 };
 
-fn textDocumentOf(params: ?std.json.Value) ?std.json.ObjectMap {
-    return core.objectField(core.asObject(params) orelse return null, "textDocument");
-}
-
 /// Pick the grammar a document follows from its URI: `.lishmacro` files are
 /// macro modules, everything else (notably `.lish`) is an expression document.
 fn languageOf(uri: []const u8) semantic_tokens.Language {
@@ -495,20 +456,9 @@ fn isConfigFile(uri: []const u8) bool {
     return std.mem.endsWith(u8, uri, "/lish/config.lish");
 }
 
-/// The first message in `out`, read back with the real framing reader.
-fn firstMessage(arena: std.mem.Allocator, out: []const u8) !std.json.Value {
-    var reader = std.Io.Reader.fixed(out);
-    const body = try lish_lsp.protocol.readMessage(&reader, arena);
-    return std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{});
-}
-
-fn expectJson(expected: []const u8, value: ?std.json.Value) !void {
-    const present = value orelse return error.TestExpectedField;
-    var buffer: [1024]u8 = undefined;
-    var writer = std.Io.Writer.fixed(&buffer);
-    try std.json.Stringify.value(present, .{}, &writer);
-    try std.testing.expectEqualStrings(expected, writer.buffered());
-}
+const firstMessage = test_support.firstMessage;
+const resultOf = test_support.resultOf;
+const expectJson = test_support.expectJson;
 
 test "initialize transitions state and emits capabilities" {
     var out_buf: [4096]u8 = undefined;
@@ -821,7 +771,7 @@ test "initialize advertises exactly the capabilities lish-lsp serves" {
     const a = arena.allocator();
 
     try server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", a);
-    const result = (try firstMessage(a, out_writer.buffered())).object.get("result") orelse return error.TestExpectedField;
+    const result = try resultOf(a, out_writer.buffered());
     const capabilities = (result.object.get("capabilities") orelse return error.TestExpectedField).object;
 
     try std.testing.expectEqual(@as(usize, 7), capabilities.count());
@@ -1595,10 +1545,10 @@ test "serve skips a message over the size limit and keeps serving" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var replies = std.Io.Reader.fixed(harness.out.buffered());
-    const skipped = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), try lish_lsp.protocol.readMessage(&replies, arena.allocator()), .{});
+    const skipped = try test_support.nextMessage(&replies, arena.allocator());
     try expectJson("null", skipped.object.get("id"));
     try expectJson("{\"code\":-32600,\"message\":\"message larger than the size limit\"}", skipped.object.get("error"));
-    const served = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), try lish_lsp.protocol.readMessage(&replies, arena.allocator()), .{});
+    const served = try test_support.nextMessage(&replies, arena.allocator());
     try expectJson("1", served.object.get("id"));
     try std.testing.expect(served.object.get("result") != null);
     try std.testing.expectEqualStrings("lish-lsp: skipped a message larger than 16777216 bytes\n", harness.log.buffered());

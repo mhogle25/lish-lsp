@@ -248,18 +248,15 @@ fn renderSignature(arena: Allocator, name: []const u8, macro: lish.macro_parser.
 
 /// Render a macro's completion snippet (`name ${1:p1} ${2:p2}`) into `arena`.
 fn renderSnippet(arena: Allocator, name: []const u8, macro: lish.macro_parser.AstMacro) Allocator.Error![]const u8 {
-    var out: std.Io.Writer.Allocating = .init(arena);
-    out.writer.writeAll(name) catch return error.OutOfMemory;
-    var n: usize = 1;
+    var builder = try snippet.Builder.init(arena, name);
     for (macro.parameters) |param_node| {
         const param = switch (param_node) {
             .valid => |param| param,
             .err => continue,
         };
-        snippet.writePlaceholder(&out.writer, n, param.id) catch return error.OutOfMemory;
-        n += 1;
+        try builder.add(param.id);
     }
-    return out.written();
+    return builder.finish();
 }
 
 // Tests

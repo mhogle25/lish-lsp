@@ -10,9 +10,11 @@ const lish = @import("lish");
 const protocol = @import("protocol.zig");
 const uri_mod = @import("uri.zig");
 const lish_registry = @import("lish_registry.zig");
+const document_store = @import("document_store.zig");
 const diagnostics = @import("diagnostics.zig");
 
 const LishRegistry = lish_registry.LishRegistry;
+const DocumentStore = document_store.DocumentStore;
 const Position = lish.exec.Position;
 
 pub const State = enum {
@@ -295,6 +297,56 @@ pub fn versionField(object: std.json.ObjectMap) ?i64 {
         .integer => |version| version,
         else => null,
     };
+}
+
+pub fn textDocumentOf(params: ?std.json.Value) ?std.json.ObjectMap {
+    return objectField(asObject(params) orelse return null, "textDocument");
+}
+
+/// What a didOpen or didChange notification says a document now is.
+pub const DocumentText = struct {
+    uri: []const u8,
+    text: []const u8,
+    version: ?i64,
+};
+
+pub fn openedDocument(params: ?std.json.Value) ?DocumentText {
+    const text_document = textDocumentOf(params) orelse return null;
+    return .{
+        .uri = stringField(text_document, "uri") orelse return null,
+        .text = stringField(text_document, "text") orelse return null,
+        .version = versionField(text_document),
+    };
+}
+
+/// Full sync (kind 1): the last change's `text` is the whole document.
+pub fn changedDocument(params: ?std.json.Value) ?DocumentText {
+    const object = asObject(params) orelse return null;
+    const text_document = objectField(object, "textDocument") orelse return null;
+    const changes = arrayField(object, "contentChanges") orelse return null;
+    if (changes.len == 0) return null;
+    return .{
+        .uri = stringField(text_document, "uri") orelse return null,
+        .text = stringField(asObject(changes[changes.len - 1]) orelse return null, "text") orelse return null,
+        .version = versionField(text_document),
+    };
+}
+
+/// A position request's document, its line table, and the cursor as a byte.
+pub const DocumentCursor = struct {
+    uri: []const u8,
+    source: []const u8,
+    table: diagnostics.LineTable,
+    cursor: u32,
+};
+
+/// null when the request names no open document or no usable position.
+pub fn documentCursor(documents: *DocumentStore, params: ?std.json.Value, arena: std.mem.Allocator) std.mem.Allocator.Error!?DocumentCursor {
+    const uri = stringField(textDocumentOf(params) orelse return null, "uri") orelse return null;
+    const document = documents.get(uri) orelse return null;
+    const position = positionOf(params) orelse return null;
+    const table = try diagnostics.LineTable.build(document.text, arena);
+    return .{ .uri = uri, .source = document.text, .table = table, .cursor = table.byteAt(position.line, position.character) };
 }
 
 /// Read the `position` object (`{line, character}`) from request params.
