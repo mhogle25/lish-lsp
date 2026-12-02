@@ -77,9 +77,9 @@ test "open / replace / close round trip" {
     try store.open("file:///a.lish", "(+ 1 2)", 1);
     try std.testing.expectEqual(@as(usize, 1), store.count());
 
-    const doc = store.get("file:///a.lish").?;
-    try std.testing.expectEqualStrings("(+ 1 2)", doc.text);
-    try std.testing.expectEqual(@as(?i64, 1), doc.version);
+    const document = store.get("file:///a.lish").?;
+    try std.testing.expectEqualStrings("(+ 1 2)", document.text);
+    try std.testing.expectEqual(@as(?i64, 1), document.version);
 
     try store.replace("file:///a.lish", "(+ 3 4)", 2);
     const updated = store.get("file:///a.lish").?;
