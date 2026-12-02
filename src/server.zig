@@ -453,12 +453,18 @@ fn languageOf(uri: []const u8) semantic_tokens.Language {
 /// Whether `uri` is a lish REPL config file (`.../lish/config.lish`), where the
 /// repl-config ops are in scope.
 fn isConfigFile(uri: []const u8) bool {
-    return std.mem.endsWith(u8, uri, "/lish/config.lish");
+    return std.mem.endsWith(u8, uri, "/" ++ lish.repl.CONFIG_DIRECTORY_NAME ++ "/" ++ lish.repl.CONFIG_FILE_NAME);
 }
 
 const firstMessage = test_support.firstMessage;
 const resultOf = test_support.resultOf;
 const expectJson = test_support.expectJson;
+
+test "only a config.lish inside a lish config directory is the REPL config" {
+    try std.testing.expect(isConfigFile("file:///home/u/.config/lish/config.lish"));
+    try std.testing.expect(!isConfigFile("file:///home/u/project/config.lish"));
+    try std.testing.expect(!isConfigFile("file:///home/u/.config/lish/other.lish"));
+}
 
 test "initialize transitions state and emits capabilities" {
     var out_buf: [4096]u8 = undefined;

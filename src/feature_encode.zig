@@ -15,9 +15,9 @@ const Position = diagnostics_mod.Position;
 /// `Function` icon (LSP has no macro kind); in-scope bindings read as `Variable`.
 fn completionKind(kind: completion.Kind) u32 {
     return switch (kind) {
-        .keyword => 14, // Keyword
-        .function, .macro => 3, // Function
-        .variable => 6, // Variable
+        .keyword => lsp.COMPLETION_KIND_KEYWORD,
+        .function, .macro => lsp.COMPLETION_KIND_FUNCTION,
+        .variable => lsp.COMPLETION_KIND_VARIABLE,
     };
 }
 
@@ -97,6 +97,16 @@ test "completionList encodes one item with a shared edit range" {
             "\"textEdit\":{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":2}},\"newText\":\"map \"}}]",
         try jsonOf(&buf, list),
     );
+}
+
+test "completion kinds go out as the LSP numbers: keyword 14, function and macro 3, variable 6" {
+    const kinds = [_]completion.Kind{ .keyword, .function, .macro, .variable };
+    const expected = [_]u32{ 14, 3, 3, 6 };
+    var items: [kinds.len]completion.Item = undefined;
+    for (kinds, &items) |kind, *item| item.* = .{ .label = "x", .kind = kind, .detail = "", .documentation = "", .snippet = "x" };
+    const list = try completionList(testing.allocator, &items, .{ .line = 0, .character = 0 }, .{ .line = 0, .character = 1 });
+    defer testing.allocator.free(list);
+    for (expected, list) |kind, entry| try testing.expectEqual(kind, entry.kind);
 }
 
 test "diagnostics encodes each range, severity, and source" {

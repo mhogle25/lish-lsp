@@ -8,6 +8,11 @@ pub const TEXT_DOCUMENT_SYNC_FULL = 1;
 pub const INSERT_TEXT_FORMAT_SNIPPET = 2;
 pub const SYMBOL_KIND_FUNCTION = 12;
 
+/// The LSP `CompletionItemKind` values the servers send.
+pub const COMPLETION_KIND_FUNCTION = 3;
+pub const COMPLETION_KIND_VARIABLE = 6;
+pub const COMPLETION_KIND_KEYWORD = 14;
+
 pub const Position = diagnostics.Position;
 
 pub const Range = struct {

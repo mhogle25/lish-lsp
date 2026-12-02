@@ -26,38 +26,40 @@ const LishRegistry = lish_registry.LishRegistry;
 const WorkspaceIndex = workspace_index.WorkspaceIndex;
 const Role = ast_walk.Role;
 
-/// The legend advertised to clients. Index = the value emitted in the token-type
-/// slot. Names are LSP-standard so themes pick them up without extra mapping.
-pub const TOKEN_TYPES = [_][]const u8{
-    "comment", // 0
-    "string", // 1
-    "number", // 2
-    "variable", // 3
-    "parameter", // 4
-    "operator", // 5
-    "function", // 6
-    "macro", // 7
-    "keyword", // 8
+/// The legend advertised to clients, in order: a token's type is sent as its
+/// place here. Names are LSP-standard so themes pick them up without extra mapping.
+pub const TokenType = enum(u32) {
+    comment,
+    string,
+    number,
+    variable,
+    parameter,
+    operator,
+    function,
+    macro,
+    keyword,
+
+    pub fn code(self: TokenType) u32 {
+        return @backingInt(self);
+    }
 };
 
+pub const TOKEN_TYPES = legendOf(TokenType);
 pub const TOKEN_MODIFIERS = [_][]const u8{};
 
-const TYPE_COMMENT = 0;
-const TYPE_STRING = 1;
-const TYPE_NUMBER = 2;
-const TYPE_VARIABLE = 3;
-const TYPE_PARAMETER = 4;
-const TYPE_OPERATOR = 5;
-const TYPE_FUNCTION = 6;
-const TYPE_MACRO = 7;
-const TYPE_KEYWORD = 8;
+/// An enum's tag names in order, as an LSP legend lists them.
+pub fn legendOf(comptime Legend: type) [std.meta.fieldNames(Legend).len][]const u8 {
+    var names: [std.meta.fieldNames(Legend).len][]const u8 = undefined;
+    for (std.meta.fieldNames(Legend), &names) |field_name, *name| name.* = field_name;
+    return names;
+}
 
 /// An absolute byte span plus its LSP token-type index and modifier bitmask.
 /// Public so folio-lsp can offset these into its outer document and merge.
 pub const Token = struct {
     start: u32,
     end: u32,
-    type_index: u32,
+    token_type: TokenType,
     modifiers: u32 = 0,
 };
 
@@ -65,14 +67,14 @@ pub const Token = struct {
 /// a keyword-category builtin reads as a keyword, other builtins as functions,
 /// stdlib/host macros as macros, and anything unknown as a plain variable (so an
 /// undefined call is visually distinct from a real one).
-fn typeForRole(role: Role, source: []const u8, span: ast_walk.RoleSpan, registry: *const LishRegistry, index: ?*const WorkspaceIndex) u32 {
+fn typeForRole(role: Role, source: []const u8, span: ast_walk.RoleSpan, registry: *const LishRegistry, index: ?*const WorkspaceIndex) TokenType {
     return switch (role) {
-        .string => TYPE_STRING,
-        .number => TYPE_NUMBER,
-        .identifier => TYPE_VARIABLE,
-        .scope_ref, .parameter => TYPE_PARAMETER,
-        .sigil => TYPE_OPERATOR,
-        .definition => TYPE_MACRO,
+        .string => .string,
+        .number => .number,
+        .identifier => .variable,
+        .scope_ref, .parameter => .parameter,
+        .sigil => .operator,
+        .definition => .macro,
         .operator => operatorType(source[span.start..span.end], registry, index),
     };
 }
@@ -80,15 +82,15 @@ fn typeForRole(role: Role, source: []const u8, span: ast_walk.RoleSpan, registry
 /// Classify a callable name. A name the registry does not know but the workspace
 /// index does is a user macro (so it reads as `macro`, not an undefined
 /// `variable`); a name neither knows stays a `variable`.
-fn operatorType(name: []const u8, registry: *const LishRegistry, index: ?*const WorkspaceIndex) u32 {
+fn operatorType(name: []const u8, registry: *const LishRegistry, index: ?*const WorkspaceIndex) TokenType {
     return switch (registry.classifyOperator(name)) {
-        .keyword => TYPE_KEYWORD,
-        .function => TYPE_FUNCTION,
-        .macro => TYPE_MACRO,
-        .unknown => if (index) |idx|
-            (if (idx.lookup(name) != null) TYPE_MACRO else TYPE_VARIABLE)
-        else
-            TYPE_VARIABLE,
+        .keyword => .keyword,
+        .function => .function,
+        .macro => .macro,
+        .unknown => {
+            const workspace = index orelse return .variable;
+            return if (workspace.lookup(name) != null) .macro else .variable;
+        },
     };
 }
 
@@ -129,11 +131,11 @@ pub fn collect(
         try tokens.append(allocator, .{
             .start = span.start,
             .end = span.end,
-            .type_index = typeForRole(span.role, source, span, registry, index),
+            .token_type = typeForRole(span.role, source, span, registry, index),
         });
     }
     for (comments) |comment| {
-        try tokens.append(allocator, .{ .start = comment.start, .end = comment.end, .type_index = TYPE_COMMENT });
+        try tokens.append(allocator, .{ .start = comment.start, .end = comment.end, .token_type = .comment });
     }
 
     sorting.sortByStart(Token, tokens.items);
@@ -156,7 +158,7 @@ pub fn deltaEncode(tokens: []const Token, line_table: LineTable, allocator: Allo
         const delta_line = pos.line - prev_line;
         const delta_char = if (delta_line == 0) pos.character - prev_char else pos.character;
 
-        try out.appendSlice(allocator, &.{ delta_line, delta_char, length, token.type_index, token.modifiers });
+        try out.appendSlice(allocator, &.{ delta_line, delta_char, length, token.token_type.code(), token.modifiers });
 
         prev_line = pos.line;
         prev_char = pos.character;
@@ -210,11 +212,11 @@ test "operator resolves to function via the registry" {
     const tokens = try encodeStd("(+ 1 2)", a);
     try testing.expectEqual(@as(usize, 15), tokens.len);
     // "+" at char 1: function (6)
-    try testing.expectEqualSlices(u32, &.{ 0, 1, 1, TYPE_FUNCTION, 0 }, tokens[0..5]);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 1, TokenType.function.code(), 0 }, tokens[0..5]);
     // "1" at char 3 (delta 2): number (2)
-    try testing.expectEqualSlices(u32, &.{ 0, 2, 1, TYPE_NUMBER, 0 }, tokens[5..10]);
+    try testing.expectEqualSlices(u32, &.{ 0, 2, 1, TokenType.number.code(), 0 }, tokens[5..10]);
     // "2" at char 5 (delta 2): number (2)
-    try testing.expectEqualSlices(u32, &.{ 0, 2, 1, TYPE_NUMBER, 0 }, tokens[10..15]);
+    try testing.expectEqualSlices(u32, &.{ 0, 2, 1, TokenType.number.code(), 0 }, tokens[10..15]);
 }
 
 test "keyword-category builtin resolves to keyword" {
@@ -225,9 +227,9 @@ test "keyword-category builtin resolves to keyword" {
     // "(if x)" -> "if" is in the control category: keyword.
     const tokens = try encodeStd("(if x)", a);
     try testing.expectEqual(@as(usize, 10), tokens.len);
-    try testing.expectEqualSlices(u32, &.{ 0, 1, 2, TYPE_KEYWORD, 0 }, tokens[0..5]);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 2, TokenType.keyword.code(), 0 }, tokens[0..5]);
     // "x" is an unknown identifier in argument position: variable (3).
-    try testing.expectEqualSlices(u32, &.{ 0, 3, 1, TYPE_VARIABLE, 0 }, tokens[5..10]);
+    try testing.expectEqualSlices(u32, &.{ 0, 3, 1, TokenType.variable.code(), 0 }, tokens[5..10]);
 }
 
 test "unknown operator reads as a variable" {
@@ -237,7 +239,7 @@ test "unknown operator reads as a variable" {
 
     const tokens = try encodeStd("(nope 1)", a);
     // "nope" at char 1, len 4: not a known op -> variable (3).
-    try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TYPE_VARIABLE, 0 }, tokens[0..5]);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TokenType.variable.code(), 0 }, tokens[0..5]);
 }
 
 test "operator unknown to the registry but in the index reads as a macro" {
@@ -255,7 +257,7 @@ test "operator unknown to the registry but in the index reads as a macro" {
     const table = try LineTable.build("(myMacro 1)", a);
     const tokens = try encode("(myMacro 1)", table, &registry, &index, .expression, a);
     // "myMacro" at char 1, length 7: not a builtin, but the index knows it -> macro (7).
-    try testing.expectEqualSlices(u32, &.{ 0, 1, 7, TYPE_MACRO, 0 }, tokens[0..5]);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 7, TokenType.macro.code(), 0 }, tokens[0..5]);
 }
 
 test "operator unknown to both registry and index stays a variable" {
@@ -271,7 +273,7 @@ test "operator unknown to both registry and index stays a variable" {
 
     const table = try LineTable.build("(nope 1)", a);
     const tokens = try encode("(nope 1)", table, &registry, &index, .expression, a);
-    try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TYPE_VARIABLE, 0 }, tokens[0..5]);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TokenType.variable.code(), 0 }, tokens[0..5]);
 }
 
 test "string literal versus bare identifier" {
@@ -283,9 +285,9 @@ test "string literal versus bare identifier" {
     const tokens = try encodeStd("(cat \"hi\" bye)", a);
     try testing.expectEqual(@as(usize, 15), tokens.len);
     // "hi" string spans char 5..9, length 4 (quotes included): string (1).
-    try testing.expectEqualSlices(u32, &.{ 0, 4, 4, TYPE_STRING, 0 }, tokens[5..10]);
+    try testing.expectEqualSlices(u32, &.{ 0, 4, 4, TokenType.string.code(), 0 }, tokens[5..10]);
     // "bye" identifier: variable (3).
-    try testing.expectEqualSlices(u32, &.{ 0, 5, 3, TYPE_VARIABLE, 0 }, tokens[10..15]);
+    try testing.expectEqualSlices(u32, &.{ 0, 5, 3, TokenType.variable.code(), 0 }, tokens[10..15]);
 }
 
 test "comment span folded in alongside ast tokens" {
@@ -296,9 +298,9 @@ test "comment span folded in alongside ast tokens" {
     // "## hi\n(+ 1 2)" -> comment on line 0, then the expression on line 1.
     const tokens = try encodeStd("## hi\n(+ 1 2)", a);
     // First token is the comment at line 0, char 0, length 5.
-    try testing.expectEqualSlices(u32, &.{ 0, 0, 5, TYPE_COMMENT, 0 }, tokens[0..5]);
+    try testing.expectEqualSlices(u32, &.{ 0, 0, 5, TokenType.comment.code(), 0 }, tokens[0..5]);
     // Next is "+" on line 1 (delta 1), char 1.
-    try testing.expectEqualSlices(u32, &.{ 1, 1, 1, TYPE_FUNCTION, 0 }, tokens[5..10]);
+    try testing.expectEqualSlices(u32, &.{ 1, 1, 1, TokenType.function.code(), 0 }, tokens[5..10]);
 }
 
 test "scope ref emits sigil then parameter" {
@@ -309,9 +311,9 @@ test "scope ref emits sigil then parameter" {
     // "(when :hp)" -> keyword "when", operator ":", parameter "hp".
     const tokens = try encodeStd("(when :hp)", a);
     try testing.expectEqual(@as(usize, 15), tokens.len);
-    try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TYPE_KEYWORD, 0 }, tokens[0..5]);
-    try testing.expectEqualSlices(u32, &.{ 0, 5, 1, TYPE_OPERATOR, 0 }, tokens[5..10]);
-    try testing.expectEqualSlices(u32, &.{ 0, 1, 2, TYPE_PARAMETER, 0 }, tokens[10..15]);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TokenType.keyword.code(), 0 }, tokens[0..5]);
+    try testing.expectEqualSlices(u32, &.{ 0, 5, 1, TokenType.operator.code(), 0 }, tokens[5..10]);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 2, TokenType.parameter.code(), 0 }, tokens[10..15]);
 }
 
 test "macro module: head definition and parameter, registry-aware body" {
@@ -323,11 +325,11 @@ test "macro module: head definition and parameter, registry-aware body" {
     const tokens = try encodeMacroStd("double x | * :x 2 ;", a);
     // definition "double" at char 0, length 6: macro (7) -- a macro is the macro
     // color where it's defined too, matching its callsites.
-    try testing.expectEqualSlices(u32, &.{ 0, 0, 6, TYPE_MACRO, 0 }, tokens[0..5]);
+    try testing.expectEqualSlices(u32, &.{ 0, 0, 6, TokenType.macro.code(), 0 }, tokens[0..5]);
     // parameter "x" at char 7 (delta 7), length 1: parameter (4).
-    try testing.expectEqualSlices(u32, &.{ 0, 7, 1, TYPE_PARAMETER, 0 }, tokens[5..10]);
+    try testing.expectEqualSlices(u32, &.{ 0, 7, 1, TokenType.parameter.code(), 0 }, tokens[5..10]);
     // body "*" is a builtin: function (6). Token 2's type slot is index 13.
-    try testing.expectEqual(@as(u32, TYPE_FUNCTION), tokens[13]);
+    try testing.expectEqual(@as(u32, TokenType.function.code()), tokens[13]);
 }
 
 test "macro module folds in a leading docstring comment" {
@@ -337,7 +339,7 @@ test "macro module folds in a leading docstring comment" {
 
     const tokens = try encodeMacroStd("## doc\nid x | :x ;", a);
     // First token is the comment on line 0.
-    try testing.expectEqualSlices(u32, &.{ 0, 0, 6, TYPE_COMMENT, 0 }, tokens[0..5]);
+    try testing.expectEqualSlices(u32, &.{ 0, 0, 6, TokenType.comment.code(), 0 }, tokens[0..5]);
 }
 
 test "empty source returns no tokens" {
@@ -359,4 +361,10 @@ test "token starts and lengths count UTF-16 units, so an emoji is two and a CJK 
     try testing.expectEqualSlices(u32, &.{ 0, 6, 3, string_type, 0 }, tokens[10..15]);
     try testing.expectEqualSlices(u32, &.{ 0, 7, 3, string_type, 0 }, tokens[20..25]);
     try testing.expectEqualSlices(u32, &.{ 0, 4, 1 }, tokens[25..28]);
+}
+
+test "the legend is the LSP-standard type names, in a fixed order" {
+    const expected = [_][]const u8{ "comment", "string", "number", "variable", "parameter", "operator", "function", "macro", "keyword" };
+    try testing.expectEqual(expected.len, TOKEN_TYPES.len);
+    for (expected, TOKEN_TYPES) |name, entry| try testing.expectEqualStrings(name, entry);
 }
