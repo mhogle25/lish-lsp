@@ -893,7 +893,7 @@ test "host vocabulary from initializationOptions is merged into the registry" {
     // role intact for scope-aware completion.
     const registry = try server.ensureRegistry();
     try std.testing.expectEqual(lish_registry.OperatorClass.function, registry.classifyOperator("eachthing"));
-    const symbol = (try registry.lookup("eachthing")).?;
+    const symbol = (try registry.lookup(memory, "eachthing")).?;
     try std.testing.expectEqualStrings("eachthing x xs body -> $none", symbol.signature);
     const op = registry.registry.getOperation("eachthing").?;
     try std.testing.expectEqual(lish.Param.Role.binding, op.signature.params[0].role);

@@ -98,6 +98,35 @@ fn childOf(allocator: Allocator, shared: *const Registry) Registry {
     };
 }
 
+fn renderSignature(allocator: Allocator, op: Operation, name: []const u8) Allocator.Error![]const u8 {
+    var signature: std.Io.Writer.Allocating = .init(allocator);
+    // The only way writing into an allocating buffer fails is running out of memory.
+    op.signature.render(&signature.writer, name) catch return error.OutOfMemory;
+    return signature.written();
+}
+
+fn macroSignature(allocator: Allocator, macro: *const Macro) Allocator.Error![]const u8 {
+    var signature: std.Io.Writer.Allocating = .init(allocator);
+    macro.writeSignature(&signature.writer) catch return error.OutOfMemory;
+    return signature.written();
+}
+
+fn opSnippet(allocator: Allocator, op: Operation, name: []const u8) Allocator.Error![]const u8 {
+    // Optional parameters get no placeholder; the user adds them.
+    var builder = try snippet.Builder.init(allocator, name);
+    for (op.signature.params) |param| {
+        if (param.arity == .optional) continue;
+        try builder.add(param.name);
+    }
+    return builder.finish();
+}
+
+fn macroSnippet(allocator: Allocator, macro: *const Macro, name: []const u8) Allocator.Error![]const u8 {
+    var builder = try snippet.Builder.init(allocator, name);
+    for (macro.parameters) |param| try builder.add(param.id);
+    return builder.finish();
+}
+
 pub const LishRegistry = struct {
     registry: Registry,
     allocator: Allocator,
@@ -215,31 +244,9 @@ pub const LishRegistry = struct {
         snippet: []const u8,
     };
 
-    fn renderSignature(self: *LishRegistry, op: Operation, name: []const u8) Allocator.Error![]const u8 {
-        var signature: std.Io.Writer.Allocating = .init(self.registry.macroAllocator());
-        op.signature.render(&signature.writer, name) catch return error.OutOfMemory;
-        return signature.written();
-    }
-
-    fn opSnippet(self: *LishRegistry, op: Operation, name: []const u8) Allocator.Error![]const u8 {
-        // Optional parameters get no placeholder; the user adds them.
-        var builder = try snippet.Builder.init(self.registry.macroAllocator(), name);
-        for (op.signature.params) |param| {
-            if (param.arity == .optional) continue;
-            try builder.add(param.name);
-        }
-        return builder.finish();
-    }
-
-    fn macroSnippet(self: *LishRegistry, macro: *const Macro, name: []const u8) Allocator.Error![]const u8 {
-        var builder = try snippet.Builder.init(self.registry.macroAllocator(), name);
-        for (macro.parameters) |param| try builder.add(param.id);
-        return builder.finish();
-    }
-
-    /// Rendered signatures and snippets live in the registry's macro arena; `out`'s storage uses `allocator`.
+    /// Signatures, snippets and `out`'s storage go in `allocator`, a request's arena.
     pub fn collectMatching(
-        self: *LishRegistry,
+        self: *const LishRegistry,
         prefix: []const u8,
         out: *std.ArrayList(Candidate),
         allocator: Allocator,
@@ -252,9 +259,9 @@ pub const LishRegistry = struct {
             try out.append(allocator, .{
                 .name = name,
                 .class = classifyOp(op),
-                .detail = try self.renderSignature(op, name),
+                .detail = try renderSignature(allocator, op, name),
                 .documentation = op.description,
-                .snippet = try self.opSnippet(op, name),
+                .snippet = try opSnippet(allocator, op, name),
             });
         }
 
@@ -263,37 +270,32 @@ pub const LishRegistry = struct {
             const name = entry.key_ptr.*;
             if (!std.mem.startsWith(u8, name, prefix)) continue;
             const macro = entry.value_ptr.*;
-            var signature: std.Io.Writer.Allocating = .init(self.registry.macroAllocator());
-            macro.writeSignature(&signature.writer) catch return error.OutOfMemory;
             try out.append(allocator, .{
                 .name = name,
                 .class = .macro,
-                .detail = signature.written(),
+                .detail = try macroSignature(allocator, macro),
                 .documentation = "",
-                .snippet = try self.macroSnippet(macro, name),
+                .snippet = try macroSnippet(allocator, macro, name),
             });
         }
     }
 
-    /// A rendered macro signature lives in the registry's macro arena.
-    pub fn lookup(self: *LishRegistry, name: []const u8) Allocator.Error!?Symbol {
+    /// The signature goes in `allocator`, a request's arena.
+    pub fn lookup(self: *const LishRegistry, allocator: Allocator, name: []const u8) Allocator.Error!?Symbol {
         if (self.registry.getOperation(name)) |op| {
             return .{
                 .kind = .operation,
                 .name = name,
-                .signature = try self.renderSignature(op, name),
+                .signature = try renderSignature(allocator, op, name),
                 .description = op.description,
                 .category = op.category,
             };
         }
         if (self.registry.getMacro(name)) |macro| {
-            var signature: std.Io.Writer.Allocating = .init(self.registry.macroAllocator());
-            // The only way writing into an allocating buffer fails is OOM.
-            macro.writeSignature(&signature.writer) catch return error.OutOfMemory;
             return .{
                 .kind = .macro,
                 .name = name,
-                .signature = signature.written(),
+                .signature = try macroSignature(allocator, macro),
                 .description = macro.description,
                 .category = null,
             };
@@ -315,8 +317,10 @@ test "classifyOperator distinguishes keyword, function, macro, unknown" {
 test "lookup returns operation signature and description" {
     var registry = try LishRegistry.init(std.testing.allocator);
     defer registry.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
 
-    const symbol = (try registry.lookup("+")) orelse return error.MissingSymbol;
+    const symbol = (try registry.lookup(arena.allocator(), "+")) orelse return error.MissingSymbol;
     try std.testing.expectEqual(@as(@TypeOf(symbol.kind), .operation), symbol.kind);
     try std.testing.expect(symbol.signature.len > 0);
     try std.testing.expect(symbol.description.len > 0);
@@ -326,7 +330,7 @@ test "lookup of unknown name returns null" {
     var registry = try LishRegistry.init(std.testing.allocator);
     defer registry.deinit();
 
-    try std.testing.expect((try registry.lookup("definitely-not-an-op")) == null);
+    try std.testing.expect((try registry.lookup(std.testing.allocator, "definitely-not-an-op")) == null);
 }
 
 test "collectMatching returns prefix-matching ops and macros" {
@@ -376,7 +380,7 @@ test "loadVocabulary merges host ops with structured param roles" {
     try std.testing.expectEqual(OperatorClass.function, registry.classifyOperator("each"));
 
     // Hover re-renders the signature from the structured params + description.
-    const symbol = (try registry.lookup("each")) orelse return error.MissingSymbol;
+    const symbol = (try registry.lookup(memory, "each")) orelse return error.MissingSymbol;
     try std.testing.expectEqualStrings("each item list body -> $none", symbol.signature);
     try std.testing.expectEqualStrings("Iterate.", symbol.description);
 
@@ -408,7 +412,7 @@ test "loadVocabulary round-trips param and return types" {
     try std.testing.expectEqual(@as(usize, 1), try registry.loadVocabulary(json, null));
 
     // Structured types survive the dump -> parse -> render round-trip.
-    const symbol = (try registry.lookup("clampish")) orelse return error.MissingSymbol;
+    const symbol = (try registry.lookup(memory, "clampish")) orelse return error.MissingSymbol;
     try std.testing.expectEqualStrings("clampish lo:number x -> number|$none", symbol.signature);
 
     const op = registry.registry.getOperation("clampish").?;
@@ -428,7 +432,7 @@ test "loadVocabulary does not shadow a builtin" {
         \\[ { "name": "map", "description": "evil override", "returns": "any", "params": [] } ]
     , null);
     try std.testing.expectEqual(@as(usize, 0), merged);
-    const symbol = (try registry.lookup("map")).?;
+    const symbol = (try registry.lookup(memory, "map")).?;
     try std.testing.expect(!std.mem.eql(u8, symbol.description, "evil override"));
 }
 
@@ -445,10 +449,32 @@ test "loadVocabulary loads every name, since a script can call any name by quoti
         \\  { "name": "two words", "description": "spaced", "returns": "any", "params": [] } ]
     , null);
     try std.testing.expectEqual(@as(usize, 2), merged);
-    const empty = (try registry.lookup("")) orelse return error.MissingSymbol;
+    const empty = (try registry.lookup(memory, "")) orelse return error.MissingSymbol;
     try std.testing.expectEqualStrings("empty", empty.description);
-    const spaced = (try registry.lookup("two words")) orelse return error.MissingSymbol;
+    const spaced = (try registry.lookup(memory, "two words")) orelse return error.MissingSymbol;
     try std.testing.expectEqualStrings("spaced", spaced.description);
+}
+
+test "completion and hover render into the request's memory, so the registry's arena doesn't grow with each request" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var registry = try LishRegistry.init(arena.allocator());
+    defer registry.deinit();
+
+    var request = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer request.deinit();
+    const before = registry.registry.macro_arena.queryCapacity();
+    for (0..50) |_| {
+        var candidates: std.ArrayList(LishRegistry.Candidate) = .empty;
+        try registry.collectMatching("", &candidates, request.allocator());
+        try std.testing.expect(candidates.items.len > 100);
+        for (0..40) |_| {
+            _ = try registry.lookup(request.allocator(), "map");
+            _ = try registry.lookup(request.allocator(), "kvget");
+        }
+        _ = request.reset(.retain_capacity);
+    }
+    try std.testing.expectEqual(before, registry.registry.macro_arena.queryCapacity());
 }
 
 test "loadVocabulary rejects malformed JSON" {

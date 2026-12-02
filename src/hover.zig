@@ -79,7 +79,7 @@ fn identifierHover(node: *const lish.ast.AstNode, registry: *LishRegistry, index
     // A registry miss falls back to the workspace index, where user macros live.
     const name = ast_walk.bareIdentifierName(node) orelse return null;
 
-    if (try registry.lookup(name)) |symbol| {
+    if (try registry.lookup(allocator, name)) |symbol| {
         return .{
             .markdown = try renderMarkdown(symbol, allocator),
             .start = node.position.start,
