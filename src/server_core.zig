@@ -430,7 +430,7 @@ pub fn loadVocabularies(
 
 /// Returns the count merged; every failure is logged except an auto-discovered file that is simply absent.
 pub fn mergeVocabularyFile(name: []const u8, io: std.Io, log: *std.Io.Writer, registry: *LishRegistry, scratch: std.mem.Allocator, path: []const u8, required: bool) std.mem.Allocator.Error!usize {
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(VOCABULARY_MAX_SIZE)) catch |err| switch (err) {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, lish.readLimit(VOCABULARY_MAX_SIZE)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             if (required or err != error.FileNotFound) logLine(log, "{s}: cannot read vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
@@ -677,6 +677,33 @@ test "an auto-discovered vocabulary that is missing stays quiet; one that exists
     try std.testing.expectEqual(@as(usize, 0), try mergeVocabularyFile("test", io, &log, &registry, arena.allocator(), directory, false));
     const expected = try std.fmt.allocPrint(arena.allocator(), "test: cannot read vocabulary '{s}': IsDir\n", .{directory});
     try std.testing.expectEqualStrings(expected, log.buffered());
+}
+
+test "a vocabulary of exactly its size limit is read, and one byte more is logged as too long" {
+    const io = std.testing.io;
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    // An empty JSON array padded with spaces.
+    const padded = try memory.alloc(u8, VOCABULARY_MAX_SIZE + 1);
+    @memset(padded, ' ');
+    padded[0] = '[';
+    padded[VOCABULARY_MAX_SIZE - 1] = ']';
+    try temporary.dir.writeFile(io, .{ .sub_path = "at.json", .data = padded[0..VOCABULARY_MAX_SIZE] });
+    try temporary.dir.writeFile(io, .{ .sub_path = "over.json", .data = padded });
+
+    var registry = try LishRegistry.init(std.testing.allocator);
+    defer registry.deinit();
+    var log_buffer: [512]u8 = undefined;
+    var log = std.Io.Writer.fixed(&log_buffer);
+
+    _ = try mergeVocabularyFile("test", io, &log, &registry, memory, try temporary.dir.realPathFileAlloc(io, "at.json", memory), true);
+    try std.testing.expectEqualStrings("", log.buffered());
+    _ = try mergeVocabularyFile("test", io, &log, &registry, memory, try temporary.dir.realPathFileAlloc(io, "over.json", memory), true);
+    try std.testing.expect(std.mem.endsWith(u8, log.buffered(), ": StreamTooLong\n"));
 }
 
 test "a bad vocabulary is reported with its position and line, naming an unknown value or field" {

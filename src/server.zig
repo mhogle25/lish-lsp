@@ -363,7 +363,7 @@ pub const Server = struct {
         // The open buffer wins over the file on disk, so unsaved edits resolve.
         if (server.documents.get(target_uri)) |document| return document.text;
         const path = (try uri_mod.toPath(arena, target_uri)) orelse return null;
-        return std.Io.Dir.cwd().readFileAlloc(server.io, path, arena, .limited(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
+        return std.Io.Dir.cwd().readFileAlloc(server.io, path, arena, lish.readLimit(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => {
                 core.logLine(server.log, "{s}: cannot read '{s}': {s}\n", .{ NAME, path, @errorName(err) });

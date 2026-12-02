@@ -193,7 +193,7 @@ pub const WorkspaceIndex = struct {
                     const full_path = try std.Io.Dir.path.join(scratch, &.{ root, entry.path });
                     const file_uri = try uri.fromPath(scratch, full_path);
                     if (open_uris.contains(file_uri)) continue;
-                    const source = entry.dir.readFileAlloc(io, entry.basename, scratch, .limited(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
+                    const source = entry.dir.readFileAlloc(io, entry.basename, scratch, lish.readLimit(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
                         error.OutOfMemory => return error.OutOfMemory,
                         else => {
                             core.logLine(log, "{s}: cannot read '{s}': {s}\n", .{ name, full_path, @errorName(err) });
