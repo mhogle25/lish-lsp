@@ -5,6 +5,7 @@
 //! snippet grammar (`$`, `}`, `\` are special).
 
 const std = @import("std");
+const lish = @import("lish");
 const Allocator = std.mem.Allocator;
 
 /// Builds `name ${1:p1} ${2:p2} ...` one parameter at a time, so each caller keeps
@@ -13,9 +14,14 @@ pub const Builder = struct {
     text: std.Io.Writer.Allocating,
     next_number: usize,
 
+    /// `name` is written the way a script calls it (quoted when it must be), then escaped for the snippet grammar.
     pub fn init(allocator: Allocator, name: []const u8) Allocator.Error!Builder {
+        var spelled: std.Io.Writer.Allocating = .init(allocator);
+        defer spelled.deinit();
+        lish.serializer.serializeString(name, &spelled.writer) catch return error.OutOfMemory;
+
         var text: std.Io.Writer.Allocating = .init(allocator);
-        text.writer.writeAll(name) catch return error.OutOfMemory;
+        writeEscaped(&text.writer, spelled.written()) catch return error.OutOfMemory;
         return .{ .text = text, .next_number = 1 };
     }
 
@@ -74,4 +80,14 @@ test "snippet metacharacters in parameter names are escaped" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     try testing.expectEqualStrings("fuel ${1:n|\\$off}", try snippetOf(arena.allocator(), "fuel", &.{"n|$off"}));
+}
+
+test "a name that needs quotes is written as lish reads it, then escaped for the snippet grammar" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+    try testing.expectEqualStrings("\"two words\" ${1:x}", try snippetOf(memory, "two words", &.{"x"}));
+    try testing.expectEqualStrings("\"a\\\\\\\\b\"", try snippetOf(memory, "a\\b", &.{}));
+    try testing.expectEqualStrings("\"\\$x\"", try snippetOf(memory, "$x", &.{}));
+    try testing.expectEqualStrings("map", try snippetOf(memory, "map", &.{}));
 }

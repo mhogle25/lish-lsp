@@ -32,8 +32,8 @@ pub fn hoverAt(
     allocator: Allocator,
 ) Allocator.Error!?Hover {
     const root = try lish.parser.parse(allocator, source);
-    const node = ast_walk.nodeAt(root, cursor) orelse return null;
-    return identifierHover(node, registry, index, allocator);
+    const named = ast_walk.nameAt(root, cursor) orelse return null;
+    return identifierHover(named, registry, index, allocator);
 }
 
 /// A head name shows its derived signature and docstring; a name inside a body resolves as in an expression.
@@ -64,8 +64,8 @@ pub fn hoverAtMacro(
 
         // Inside the body: same identifier resolution as an expression document.
         if (contains(macro.body.position, cursor)) {
-            const inner = ast_walk.nodeAt(macro.body, cursor) orelse return null;
-            return identifierHover(inner, registry, index, allocator);
+            const named = ast_walk.nameAt(macro.body, cursor) orelse return null;
+            return identifierHover(named, registry, index, allocator);
         }
     }
     return null;
@@ -75,9 +75,10 @@ fn contains(position: lish.ast.Position, byte: u32) bool {
     return byte >= position.start and byte < position.end;
 }
 
-fn identifierHover(node: *const lish.ast.AstNode, registry: *LishRegistry, index: ?*const WorkspaceIndex, allocator: Allocator) Allocator.Error!?Hover {
+fn identifierHover(named: ast_walk.NamedNode, registry: *LishRegistry, index: ?*const WorkspaceIndex, allocator: Allocator) Allocator.Error!?Hover {
     // A registry miss falls back to the workspace index, where user macros live.
-    const name = ast_walk.bareIdentifierName(node) orelse return null;
+    const name = named.name;
+    const node = named.node;
 
     if (try registry.lookup(allocator, name)) |symbol| {
         return .{
@@ -322,4 +323,25 @@ test "macro hover on a parameter yields nothing" {
 
     // Cursor on the head parameter "x" at byte 7: not a registry name.
     try testing.expect((try hoverAtMacro("double x | * :x 2 ;", 7, &registry, null, memory)) == null);
+}
+
+test "hover on a quoted call name shows that op; a quoted argument is only text" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
+    _ = try registry.loadVocabulary(
+        \\[ { "name": "two words", "description": "spaced", "returns": "any",
+        \\    "params": [ { "name": "x", "type": "any", "role": "value", "arity": "single" } ] } ]
+    , null);
+
+    const hover = (try hoverAt("(\"two words\" 5)", 3, &registry, null, memory)) orelse return error.NoHover;
+    try testing.expect(std.mem.find(u8, hover.markdown, "spaced") != null);
+    try testing.expectEqual(@as(u32, 1), hover.start);
+    try testing.expectEqual(@as(u32, 12), hover.end);
+
+    // "map" here is a string handed to `say`, not a call.
+    try testing.expect((try hoverAt("(say \"map\")", 7, &registry, null, memory)) == null);
 }

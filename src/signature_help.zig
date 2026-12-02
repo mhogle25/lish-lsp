@@ -110,7 +110,7 @@ fn findCall(node: *const AstNode, cursor: u32, registry: *const LishRegistry) ?C
             }
             // This call applies once the cursor is past the op name (in the args).
             if (cursor > expr.id.position.end) {
-                if (ast_walk.bareIdentifierName(expr.id)) |name| {
+                if (ast_walk.callName(expr.id)) |name| {
                     if (definitionOf(registry, name)) |definition| {
                         return .{ .name = name, .definition = definition, .active = activeParam(expr.args, cursor) };
                     }
@@ -275,4 +275,22 @@ test "findCall returns the macro it matched" {
     try testing.expectEqual(registry.registry.getMacro("clamp").?, call.definition.macro);
     const help = (try at(source, @intCast(source.len), &registry, .expression, memory)) orelse return error.NoHelp;
     try testing.expectEqualStrings("clamp v lo hi", help.label);
+}
+
+test "a quoted call name gets its signature help" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
+    _ = try registry.loadVocabulary(
+        \\[ { "name": "two words", "description": "spaced", "returns": "any",
+        \\    "params": [ { "name": "x", "type": "any", "role": "value", "arity": "single" } ] } ]
+    , null);
+
+    const source = "(\"two words\" ";
+    const help = (try at(source, @intCast(source.len), &registry, .expression, memory)) orelse return error.NoHelp;
+    try testing.expectEqual(@as(u32, 0), help.active);
+    try testing.expectEqual(@as(usize, 1), help.params.len);
 }

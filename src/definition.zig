@@ -35,7 +35,7 @@ pub const Location = struct {
     end: u32,
 };
 
-/// Only a bare identifier naming a workspace macro resolves; anything else is null.
+/// Only a name (bare, or quoted as a call) naming a workspace macro resolves; anything else is null.
 pub fn defineExpression(
     source: []const u8,
     cursor: u32,
@@ -43,8 +43,7 @@ pub fn defineExpression(
     allocator: Allocator,
 ) Allocator.Error!?Location {
     const root = try lish.parser.parse(allocator, source);
-    const node = ast_walk.nodeAt(root, cursor) orelse return null;
-    const name = ast_walk.bareIdentifierName(node) orelse return null;
+    const name = (ast_walk.nameAt(root, cursor) orelse return null).name;
 
     const definition = index.lookup(name) orelse return null;
     return .{ .uri = definition.uri, .start = definition.start, .end = definition.end };
@@ -107,10 +106,9 @@ fn resolveInBody(
         return null;
     }
 
-    // A bare identifier names a macro: a sibling in this module wins (its source
+    // A name (bare, or quoted as a call) names a macro: a sibling in this module wins (its source
     // is fresher than the index), then the workspace index.
-    const target = ast_walk.nodeAt(macro.body, cursor) orelse return null;
-    const name = ast_walk.bareIdentifierName(target) orelse return null;
+    const name = (ast_walk.nameAt(macro.body, cursor) orelse return null).name;
 
     if (siblingMacro(module, name)) |position|
         return .{ .uri = doc_uri, .start = position.start, .end = position.end };
@@ -298,4 +296,26 @@ test "defineMacro returns null for a scope ref with no matching parameter" {
     const source = "double x | :outer ;";
     const ref_byte: u32 = @intCast(std.mem.find(u8, source, "outer").?);
     try testing.expect((try defineMacro(source, ref_byte, "file:///m.lishmacro", &index, memory)) == null);
+}
+
+test "a quoted macro call jumps to its definition, in an expression and in a macro body" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    var index = try indexWith(memory, "file:///lib.lishmacro", "\"two words\" x | * :x 2 ;");
+    defer index.deinit();
+
+    const location = (try defineExpression("(\"two words\" 5)", 3, &index, memory)) orelse return error.NoDef;
+    try testing.expectEqualStrings("file:///lib.lishmacro", location.uri);
+    // A quoted name's place is its text, inside the quotes.
+    try testing.expectEqual(@as(u32, 1), location.start);
+
+    const module = "\"two words\" x | * :x 2 ;\nuse y | \"two words\" :y ;";
+    const call = std.mem.lastIndexOf(u8, module, "two words") orelse return error.TestExpectedCall;
+    const sibling = (try defineMacro(module, @intCast(call), "file:///this.lishmacro", &index, memory)) orelse return error.NoDef;
+    try testing.expectEqualStrings("file:///this.lishmacro", sibling.uri);
+    try testing.expectEqual(@as(u32, 1), sibling.start);
+
+    try testing.expect((try defineExpression("(say \"two words\")", 7, &index, memory)) == null);
 }

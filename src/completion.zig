@@ -385,3 +385,24 @@ test "symbolic operator name is part of the prefix" {
     try testing.expect(contains(result, "?"));
     try testing.expect(contains(result, "?<"));
 }
+
+test "a name that needs quotes is offered by its bare prefix and inserted quoted" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
+    _ = try registry.loadVocabulary(
+        \\[ { "name": "two words", "description": "spaced", "returns": "any",
+        \\    "params": [ { "name": "x", "type": "any", "role": "value", "arity": "single" } ] } ]
+    , null);
+
+    const result = (try collect("(tw", 3, &registry, null, .expression, memory)) orelse return error.NoCompletion;
+    for (result.items) |item| {
+        if (!std.mem.eql(u8, item.label, "two words")) continue;
+        try testing.expectEqualStrings("\"two words\" ${1:x}", item.snippet);
+        return;
+    }
+    return error.TestExpectedItem;
+}

@@ -1,9 +1,9 @@
 //! Position-indexed AST traversal shared by the LSP features.
 //!
 //! `collect` flattens a parse tree into source-ordered, role-tagged byte spans
-//! that the semantic-tokens layer turns into LSP tokens. `nodeAt` finds the
-//! deepest node covering a byte offset, which hover uses to identify what the
-//! cursor is on.
+//! that the semantic-tokens layer turns into LSP tokens. `nameAt` finds the
+//! name the cursor is on, a bare word or a quoted call, for hover and
+//! go-to-definition.
 //!
 //! Roles are *structural*: they say where a node sits in the tree (callable
 //! position, argument, scope reference, ...), not what it resolves to. Mapping a
@@ -141,28 +141,6 @@ fn walkScopeRef(inner: *const AstNode, spans: *std.ArrayList(RoleSpan), allocato
     }
 }
 
-/// The deepest node spanning `byte`, skipping synthetic sugar ids (they have no source text).
-pub fn nodeAt(root: *const AstNode, byte: u32) ?*const AstNode {
-    if (byte < root.position.start or byte >= root.position.end) return null;
-
-    switch (root.body) {
-        .expression => |expr| {
-            const synthetic = expr.meta.meta_type == .list_literal or expr.meta.meta_type == .block_literal;
-            if (!synthetic) {
-                if (nodeAt(expr.id, byte)) |hit| return hit;
-            }
-            for (expr.args) |arg| {
-                if (nodeAt(arg, byte)) |hit| return hit;
-            }
-        },
-        .scope_thunk => |inner| {
-            if (nodeAt(inner, byte)) |hit| return hit;
-        },
-        else => {},
-    }
-    return root;
-}
-
 /// The bare identifier behind a `:` at `byte`, so a scope reference (`:x`) can be told from a call name (`x`).
 pub fn scopeRefAt(root: *const AstNode, byte: u32) ?*const AstNode {
     if (byte < root.position.start or byte >= root.position.end) return null;
@@ -191,7 +169,12 @@ pub fn scopeRefAt(root: *const AstNode, byte: u32) ?*const AstNode {
 /// The name of an unquoted identifier, the form a scope reference or call name takes; null for any other node.
 pub fn bareIdentifierName(node: *const AstNode) ?[]const u8 {
     if (node.quote != null) return null;
-    const value = switch (node.body) {
+    return callName(node);
+}
+
+/// The name an expression's head calls, bare or quoted (`"two words" 5` calls `two words`); null for a computed head.
+pub fn callName(head: *const AstNode) ?[]const u8 {
+    const value = switch (head.body) {
         .value_literal => |value| value,
         else => return null,
     };
@@ -199,6 +182,39 @@ pub fn bareIdentifierName(node: *const AstNode) ?[]const u8 {
         .string => |name| name,
         else => null,
     };
+}
+
+/// A name under the cursor and the node it is written in.
+pub const NamedNode = struct {
+    node: *const AstNode,
+    name: []const u8,
+};
+
+/// The name at `byte`: a bare identifier anywhere, or a quoted string heading an expression (a quoted argument is text).
+pub fn nameAt(root: *const AstNode, byte: u32) ?NamedNode {
+    return nameWithin(root, byte, false);
+}
+
+fn nameWithin(node: *const AstNode, byte: u32, is_head: bool) ?NamedNode {
+    if (byte < node.position.start or byte >= node.position.end) return null;
+
+    switch (node.body) {
+        .expression => |expr| {
+            const synthetic = expr.meta.meta_type == .list_literal or expr.meta.meta_type == .block_literal;
+            if (!synthetic) {
+                if (nameWithin(expr.id, byte, true)) |hit| return hit;
+            }
+            for (expr.args) |arg| {
+                if (nameWithin(arg, byte, false)) |hit| return hit;
+            }
+            return null;
+        },
+        .scope_thunk => |inner| return nameWithin(inner, byte, false),
+        else => {},
+    }
+
+    const name = (if (is_head) callName(node) else bareIdentifierName(node)) orelse return null;
+    return .{ .node = node, .name = name };
 }
 
 // Tests
@@ -293,35 +309,46 @@ test "single-term call emits a sigil then an operator" {
     try std.testing.expectEqual(@as(u32, 1), spans[1].start);
 }
 
-test "nodeAt finds the operator id node" {
+test "nameAt finds a call's name" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const memory = arena.allocator();
 
     const root = try parser.parse(memory, "(foo bar)");
-    const hit = nodeAt(root, 2) orelse return error.NoNode; // inside "foo"
-    try std.testing.expect(hit.body == .value_literal);
-    try std.testing.expectEqualStrings("foo", hit.body.value_literal.string);
+    const hit = nameAt(root, 2) orelse return error.NoName; // inside "foo"
+    try std.testing.expectEqualStrings("foo", hit.name);
+    try std.testing.expectEqual(@as(u32, 1), hit.node.position.start);
 }
 
-test "nodeAt finds a nested argument" {
+test "nameAt finds a bare argument" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const memory = arena.allocator();
 
     const root = try parser.parse(memory, "(foo bar)");
-    const hit = nodeAt(root, 6) orelse return error.NoNode; // inside "bar"
-    try std.testing.expect(hit.body == .value_literal);
-    try std.testing.expectEqualStrings("bar", hit.body.value_literal.string);
+    const hit = nameAt(root, 6) orelse return error.NoName; // inside "bar"
+    try std.testing.expectEqualStrings("bar", hit.name);
 }
 
-test "nodeAt outside the tree returns null" {
+test "nameAt takes a quoted call name, but a quoted argument is only text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    const root = try parser.parse(memory, "(\"foo\" \"bar\")");
+    const hit = nameAt(root, 3) orelse return error.NoName; // inside "foo"
+    try std.testing.expectEqualStrings("foo", hit.name);
+    try std.testing.expect(nameAt(root, 9) == null); // inside "bar"
+}
+
+test "nameAt outside the tree, or on a bracket, returns null" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const memory = arena.allocator();
 
     const root = try parser.parse(memory, "(foo)");
-    try std.testing.expect(nodeAt(root, 99) == null);
+    try std.testing.expect(nameAt(root, 99) == null);
+    try std.testing.expect(nameAt(root, 0) == null);
 }
 
 test "scopeRefAt returns the bare identifier behind a colon" {

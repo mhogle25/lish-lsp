@@ -53,7 +53,7 @@ fn walk(
     switch (node.body) {
         .expression => |expr| {
             const cursor_arg = argIndexAt(expr.args, cursor);
-            if (ast_walk.bareIdentifierName(expr.id)) |name| {
+            if (ast_walk.callName(expr.id)) |name| {
                 if (registry.registry.getOperation(name)) |op| {
                     try collectBindings(op.signature, expr.args, cursor_arg, names, allocator);
                 }
@@ -273,4 +273,15 @@ test "a binding past the sixteenth argument is still in scope" {
     try collectInto(root, cursor, &registry, &names_list, memory);
     const names = names_list.items;
     try testing.expect(has(names, "x"));
+}
+
+test "a binding op called by its quoted name still binds" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    const source = "(\"let\" n 5 (+ :n))";
+    const cursor: u32 = @intCast(std.mem.find(u8, source, ":n").? + 1);
+    const names = try namesAt(source, cursor, memory);
+    try testing.expect(has(names, "n"));
 }
