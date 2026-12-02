@@ -20,7 +20,7 @@ const RoleSpan = ast_walk.RoleSpan;
 pub fn bodyHolding(module: AstMacroModule, cursor: u32) ?macro_parser.AstMacro {
     for (module.macros) |node| {
         const macro = switch (node) {
-            .macro => |m| m,
+            .macro => |parsed| parsed,
             .err => continue,
         };
         if (cursor >= macro.body.position.start and cursor <= macro.body.position.end) return macro;
@@ -28,16 +28,14 @@ pub fn bodyHolding(module: AstMacroModule, cursor: u32) ?macro_parser.AstMacro {
     return null;
 }
 
-/// Walk a parsed macro module and return its role-tagged spans, sorted by start
-/// offset. `source` is needed only to confirm the `~` byte before a deferred
-/// parameter.
+/// `source` is needed only to confirm the `~` before a deferred parameter.
 pub fn collect(module: AstMacroModule, source: []const u8, allocator: Allocator) Allocator.Error![]RoleSpan {
     var spans: std.ArrayList(RoleSpan) = .empty;
     errdefer spans.deinit(allocator);
 
     for (module.macros) |node| {
         const macro = switch (node) {
-            .macro => |m| m,
+            .macro => |parsed| parsed,
             .err => continue,
         };
 
@@ -52,7 +50,7 @@ pub fn collect(module: AstMacroModule, source: []const u8, allocator: Allocator)
 
         for (macro.parameters) |param_node| {
             const param = switch (param_node) {
-                .valid => |p| p,
+                .valid => |param| param,
                 .err => continue,
             };
             // A deferred parameter is written `~name`; tag the leading `~` as a
@@ -90,10 +88,10 @@ fn collectSource(source: []const u8, allocator: Allocator) ![]RoleSpan {
 test "macro head: definition, value param, body" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "double x | * :x 2 ;"
-    const spans = try collectSource("double x | * :x 2 ;", a);
+    const spans = try collectSource("double x | * :x 2 ;", memory);
     // definition "double", parameter "x", operator "*", sigil ":", scope_ref "x", number "2"
     try testing.expectEqual(@as(usize, 6), spans.len);
     try testing.expectEqual(Role.definition, spans[0].role);
@@ -108,10 +106,10 @@ test "macro head: definition, value param, body" {
 test "deferred parameter gets a ~ sigil" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "run ~body | if :body 1 ;"
-    const spans = try collectSource("run ~body | if :body 1 ;", a);
+    const spans = try collectSource("run ~body | if :body 1 ;", memory);
     try testing.expectEqual(Role.definition, spans[0].role); // run
     // The "~" sigil immediately precedes "body".
     try testing.expectEqual(Role.sigil, spans[1].role);
@@ -122,12 +120,12 @@ test "deferred parameter gets a ~ sigil" {
 test "multiple macros each contribute a definition" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const spans = try collectSource("a x | + :x 1 ; b y | + :y 2 ;", a);
+    const spans = try collectSource("a x | + :x 1 ; b y | + :y 2 ;", memory);
     var definitions: usize = 0;
-    for (spans) |s| {
-        if (s.role == .definition) definitions += 1;
+    for (spans) |span| {
+        if (span.role == .definition) definitions += 1;
     }
     try testing.expectEqual(@as(usize, 2), definitions);
 }
@@ -135,8 +133,8 @@ test "multiple macros each contribute a definition" {
 test "empty source yields no spans" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const spans = try collectSource("", a);
+    const spans = try collectSource("", memory);
     try testing.expectEqual(@as(usize, 0), spans.len);
 }

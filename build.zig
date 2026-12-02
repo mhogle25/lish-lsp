@@ -57,9 +57,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run lish-lsp tests");
     test_step.dependOn(&run_tests.step);
 
-    // Test the reusable library surface through root.zig. (Until server.zig is
-    // rewired to import the module in step 2, the library's tests also run via
-    // the main.zig graph above; the duplication is transient.)
+    // The reusable library's tests, run through root.zig.
     const lib_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/root.zig"),

@@ -22,9 +22,7 @@ pub const Error = error{
 /// fit comfortably. If we hit this in practice, raise it.
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// Read one LSP message from `reader` and return its body as a freshly
-/// allocated slice owned by `allocator`. Headers are consumed and discarded. An oversized
-/// body is read past before `BodyTooLarge` returns, so the next message can still be read.
+/// The body is owned by `allocator`; an oversized one is read past before `BodyTooLarge`, so the next message can still be read.
 pub fn readMessage(reader: *std.Io.Reader, allocator: std.mem.Allocator) Error![]u8 {
     var content_length: ?usize = null;
 
@@ -33,7 +31,7 @@ pub fn readMessage(reader: *std.Io.Reader, allocator: std.mem.Allocator) Error![
         const line = readLine(reader, &header_buf) catch |err| switch (err) {
             error.EndOfStream => return error.EndOfStream,
             error.StreamTooLong => return error.MalformedHeader,
-            else => |e| return e,
+            else => |other| return other,
         };
         if (line.len == 0) break; // blank line terminates header block
 
@@ -44,13 +42,13 @@ pub fn readMessage(reader: *std.Io.Reader, allocator: std.mem.Allocator) Error![
         // Other headers (Content-Type, etc.) are deliberately ignored.
     }
 
-    const len = content_length orelse return error.MissingContentLength;
-    if (len > MAX_BODY_BYTES) {
-        try reader.discardAll(len);
+    const length = content_length orelse return error.MissingContentLength;
+    if (length > MAX_BODY_BYTES) {
+        try reader.discardAll(length);
         return error.BodyTooLarge;
     }
 
-    const body = try allocator.alloc(u8, len);
+    const body = try allocator.alloc(u8, length);
     try reader.readSliceAll(body);
     return body;
 }
@@ -58,8 +56,7 @@ pub fn readMessage(reader: *std.Io.Reader, allocator: std.mem.Allocator) Error![
 /// Unset optional fields are left out, as LSP expects.
 pub const JSON_OPTIONS: std.json.Stringify.Options = .{ .emit_null_optional_fields = false };
 
-/// Write `message` as one LSP message: its JSON, framed by a Content-Length header.
-/// The JSON is built in memory first, so the header states the length of the exact bytes sent.
+/// The JSON is built in memory first, so the Content-Length header states the exact bytes sent.
 pub fn writeMessage(writer: *std.Io.Writer, allocator: std.mem.Allocator, message: anytype) Error!void {
     const body = try std.json.Stringify.valueAlloc(allocator, message, JSON_OPTIONS);
     defer allocator.free(body);
@@ -68,26 +65,23 @@ pub fn writeMessage(writer: *std.Io.Writer, allocator: std.mem.Allocator, messag
     try writer.flush();
 }
 
-/// Read a single \r\n-terminated line into `buf`, returning a slice over the
-/// line content (without the terminator). Returns `StreamTooLong` if the line
-/// would exceed `buf`.
-fn readLine(reader: *std.Io.Reader, buf: []u8) (Error || error{StreamTooLong})![]u8 {
+fn readLine(reader: *std.Io.Reader, buffer: []u8) (Error || error{StreamTooLong})![]u8 {
     var i: usize = 0;
     while (true) {
-        if (i >= buf.len) return error.StreamTooLong;
+        if (i >= buffer.len) return error.StreamTooLong;
         const byte = reader.takeByte() catch |err| switch (err) {
             error.EndOfStream => {
                 if (i == 0) return error.EndOfStream;
                 return error.MalformedHeader;
             },
-            else => |e| return e,
+            else => |other| return other,
         };
         if (byte == '\r') {
             const next = reader.takeByte() catch return error.MalformedHeader;
             if (next != '\n') return error.MalformedHeader;
-            return buf[0..i];
+            return buffer[0..i];
         }
-        buf[i] = byte;
+        buffer[i] = byte;
         i += 1;
     }
 }

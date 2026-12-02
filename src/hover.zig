@@ -23,8 +23,7 @@ pub const Hover = struct {
     end: u32,
 };
 
-/// Resolve the hover at byte offset `cursor`, or null if there is nothing to
-/// show there. Allocations land in `allocator` (the caller's request arena).
+/// Allocations land in `allocator`, the caller's request arena.
 pub fn hoverAt(
     source: []const u8,
     cursor: u32,
@@ -37,9 +36,7 @@ pub fn hoverAt(
     return identifierHover(node, registry, index, allocator);
 }
 
-/// Resolve the hover at `cursor` in a `.lishmacro` module. Hovering a macro's
-/// head name shows its derived signature and docstring; hovering inside a body
-/// resolves the name there against the registry, exactly as `hoverAt` does.
+/// A head name shows its derived signature and docstring; a name inside a body resolves as in an expression.
 pub fn hoverAtMacro(
     source: []const u8,
     cursor: u32,
@@ -51,7 +48,7 @@ pub fn hoverAtMacro(
 
     for (parsed.module.macros) |node| {
         const macro = switch (node) {
-            .macro => |m| m,
+            .macro => |found| found,
             .err => continue,
         };
 
@@ -78,10 +75,8 @@ fn contains(position: lish.ast.Position, byte: u32) bool {
     return byte >= position.start and byte < position.end;
 }
 
-/// Shared identifier resolution: a bare-identifier node resolves to its registry
-/// entry; on a registry miss it falls back to the workspace index (a user
-/// macro); anything else (string, number, error) hovers to nothing.
 fn identifierHover(node: *const lish.ast.AstNode, registry: *LishRegistry, index: ?*const WorkspaceIndex, allocator: Allocator) Allocator.Error!?Hover {
+    // A registry miss falls back to the workspace index, where user macros live.
     const name = ast_walk.bareIdentifierName(node) orelse return null;
 
     if (try registry.lookup(name)) |symbol| {
@@ -92,10 +87,10 @@ fn identifierHover(node: *const lish.ast.AstNode, registry: *LishRegistry, index
         };
     }
 
-    if (index) |idx| {
-        if (idx.lookup(name)) |def| {
+    if (index) |workspace| {
+        if (workspace.lookup(name)) |definition| {
             return .{
-                .markdown = try renderIndexMacro(def, allocator),
+                .markdown = try renderIndexMacro(definition, allocator),
                 .start = node.position.start,
                 .end = node.position.end,
             };
@@ -105,79 +100,67 @@ fn identifierHover(node: *const lish.ast.AstNode, registry: *LishRegistry, index
     return null;
 }
 
-/// Render a user macro found in the workspace index: its stored signature, its
-/// docstring (if any), the file it is defined in, and a file-derived category
-/// footnote (mirroring an op's `_operation - arithmetic_`). Matches the head-name
-/// hover in the macro's own file, so a cross-file reference reads the same.
-fn renderIndexMacro(def: workspace_index.MacroDef, allocator: Allocator) Allocator.Error![]const u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    errdefer buf.deinit(allocator);
+fn renderIndexMacro(definition: workspace_index.MacroDef, allocator: Allocator) Allocator.Error![]const u8 {
+    var buffer: std.ArrayList(u8) = .empty;
+    errdefer buffer.deinit(allocator);
 
-    const basename = uriBasename(def.uri);
+    const basename = uriBasename(definition.uri);
 
-    try buf.appendSlice(allocator, "```lish\n");
-    try buf.appendSlice(allocator, def.signature);
-    try buf.appendSlice(allocator, "\n```");
+    try buffer.appendSlice(allocator, "```lish\n");
+    try buffer.appendSlice(allocator, definition.signature);
+    try buffer.appendSlice(allocator, "\n```");
 
-    if (def.description.len > 0) {
-        try buf.appendSlice(allocator, "\n\n");
-        try appendDocstring(&buf, allocator, def.description);
+    if (definition.description.len > 0) {
+        try buffer.appendSlice(allocator, "\n\n");
+        try appendDocstring(&buffer, allocator, definition.description);
     }
 
-    try buf.appendSlice(allocator, "\n\ndefined in `");
-    try buf.appendSlice(allocator, basename);
-    try buf.appendSlice(allocator, "`\n\n_macro - ");
-    try buf.appendSlice(allocator, fileCategory(basename));
-    try buf.appendSlice(allocator, "_");
-    return buf.toOwnedSlice(allocator);
+    try buffer.appendSlice(allocator, "\n\ndefined in `");
+    try buffer.appendSlice(allocator, basename);
+    try buffer.appendSlice(allocator, "`\n\n_macro - ");
+    try buffer.appendSlice(allocator, fileCategory(basename));
+    try buffer.appendSlice(allocator, "_");
+    return buffer.toOwnedSlice(allocator);
 }
 
-/// The final path segment of a `file://` URI (`.../combat.lishmacro` ->
-/// `combat.lishmacro`).
 fn uriBasename(uri: []const u8) []const u8 {
     const slash = std.mem.findScalarLast(u8, uri, '/') orelse return uri;
     return uri[slash + 1 ..];
 }
 
-/// A macro's category derived from its filename: the basename without the
-/// `.lishmacro` extension (`combat.lishmacro` -> `combat`).
 fn fileCategory(basename: []const u8) []const u8 {
     if (std.mem.endsWith(u8, basename, lish.MACRO_EXTENSION))
         return basename[0 .. basename.len - lish.MACRO_EXTENSION.len];
     return basename;
 }
 
-/// Render a macro head as markdown: the call signature derived from its name and
-/// parameters, then its docstring comment (markers stripped), if any.
 fn renderMacroHead(name: []const u8, macro: lish.macro_parser.AstMacro, allocator: Allocator) Allocator.Error![]const u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    errdefer buf.deinit(allocator);
+    var buffer: std.ArrayList(u8) = .empty;
+    errdefer buffer.deinit(allocator);
 
-    try buf.appendSlice(allocator, "```lish\n");
-    try buf.appendSlice(allocator, name);
+    try buffer.appendSlice(allocator, "```lish\n");
+    try buffer.appendSlice(allocator, name);
     for (macro.parameters) |param_node| {
         const param = switch (param_node) {
             .valid => |param| param,
             .err => continue,
         };
-        try buf.appendSlice(allocator, " ");
-        if (param.param_type == .deferred) try buf.appendSlice(allocator, "~");
-        try buf.appendSlice(allocator, param.id);
+        try buffer.appendSlice(allocator, " ");
+        if (param.param_type == .deferred) try buffer.appendSlice(allocator, "~");
+        try buffer.appendSlice(allocator, param.id);
     }
-    try buf.appendSlice(allocator, "\n```");
+    try buffer.appendSlice(allocator, "\n```");
 
     if (macro.description.len > 0) {
-        try buf.appendSlice(allocator, "\n\n");
-        try appendDocstring(&buf, allocator, macro.description);
+        try buffer.appendSlice(allocator, "\n\n");
+        try appendDocstring(&buffer, allocator, macro.description);
     }
 
-    try buf.appendSlice(allocator, "\n\n_macro_");
-    return buf.toOwnedSlice(allocator);
+    try buffer.appendSlice(allocator, "\n\n_macro_");
+    return buffer.toOwnedSlice(allocator);
 }
 
-/// Append a docstring comment run as plain prose: strip each line's leading `#`
-/// markers and one following space, and join with spaces.
-fn appendDocstring(buf: *std.ArrayList(u8), allocator: Allocator, docstring: []const u8) Allocator.Error!void {
+fn appendDocstring(buffer: *std.ArrayList(u8), allocator: Allocator, docstring: []const u8) Allocator.Error!void {
     var lines = std.mem.splitScalar(u8, docstring, '\n');
     var first = true;
     while (lines.next()) |raw| {
@@ -185,40 +168,38 @@ fn appendDocstring(buf: *std.ArrayList(u8), allocator: Allocator, docstring: []c
         while (line.len > 0 and line[0] == lish.token.COMMENT) line = line[1..];
         line = std.mem.trimStart(u8, line, " ");
         if (line.len == 0) continue;
-        if (!first) try buf.appendSlice(allocator, " ");
-        try buf.appendSlice(allocator, line);
+        if (!first) try buffer.appendSlice(allocator, " ");
+        try buffer.appendSlice(allocator, line);
         first = false;
     }
 }
 
-/// Render a resolved symbol as markdown: a fenced signature, then the
-/// description (ops only), then a kind/category footnote.
 fn renderMarkdown(symbol: lish_registry.Symbol, allocator: Allocator) Allocator.Error![]const u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    errdefer buf.deinit(allocator);
+    var buffer: std.ArrayList(u8) = .empty;
+    errdefer buffer.deinit(allocator);
 
-    try buf.appendSlice(allocator, "```lish\n");
-    try buf.appendSlice(allocator, symbol.signature);
-    try buf.appendSlice(allocator, "\n```");
+    try buffer.appendSlice(allocator, "```lish\n");
+    try buffer.appendSlice(allocator, symbol.signature);
+    try buffer.appendSlice(allocator, "\n```");
 
     if (symbol.description.len > 0) {
-        try buf.appendSlice(allocator, "\n\n");
-        try buf.appendSlice(allocator, symbol.description);
+        try buffer.appendSlice(allocator, "\n\n");
+        try buffer.appendSlice(allocator, symbol.description);
     }
 
     switch (symbol.kind) {
         .operation => {
-            try buf.appendSlice(allocator, "\n\n_operation");
+            try buffer.appendSlice(allocator, "\n\n_operation");
             if (symbol.category) |category| {
-                try buf.appendSlice(allocator, " - ");
-                try buf.appendSlice(allocator, category);
+                try buffer.appendSlice(allocator, " - ");
+                try buffer.appendSlice(allocator, category);
             }
-            try buf.appendSlice(allocator, "_");
+            try buffer.appendSlice(allocator, "_");
         },
-        .macro => try buf.appendSlice(allocator, "\n\n_macro_"),
+        .macro => try buffer.appendSlice(allocator, "\n\n_macro_"),
     }
 
-    return buf.toOwnedSlice(allocator);
+    return buffer.toOwnedSlice(allocator);
 }
 
 // Tests
@@ -228,13 +209,13 @@ const testing = std.testing;
 test "hover on a builtin operator shows its signature and description" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // Cursor on "+" at byte 1 in "(+ 1 2)".
-    const hover = (try hoverAt("(+ 1 2)", 1, &registry, null, a)) orelse return error.NoHover;
+    const hover = (try hoverAt("(+ 1 2)", 1, &registry, null, memory)) orelse return error.NoHover;
     try testing.expect(std.mem.find(u8, hover.markdown, "```lish") != null);
     try testing.expect(std.mem.find(u8, hover.markdown, "_operation") != null);
     try testing.expectEqual(@as(u32, 1), hover.start);
@@ -244,52 +225,52 @@ test "hover on a builtin operator shows its signature and description" {
 test "hover on a number yields nothing" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // Cursor on "1" at byte 3.
-    try testing.expect((try hoverAt("(+ 1 2)", 3, &registry, null, a)) == null);
+    try testing.expect((try hoverAt("(+ 1 2)", 3, &registry, null, memory)) == null);
 }
 
 test "hover on a string literal yields nothing" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // Cursor inside "hi" at byte 4 in "(f \"hi\")".
-    try testing.expect((try hoverAt("(f \"hi\")", 4, &registry, null, a)) == null);
+    try testing.expect((try hoverAt("(f \"hi\")", 4, &registry, null, memory)) == null);
 }
 
 test "hover on an unknown identifier yields nothing" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
-    try testing.expect((try hoverAt("(nope)", 1, &registry, null, a)) == null);
+    try testing.expect((try hoverAt("(nope)", 1, &registry, null, memory)) == null);
 }
 
 test "hover falls back to the workspace index for a user macro" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     var index = workspace_index.WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
-    try index.indexSource(a, "file:///home/combat.lishmacro", "## Strikes a target.\nstrike target dmg | :target ;");
+    try index.indexSource(memory, "file:///home/combat.lishmacro", "## Strikes a target.\nstrike target dmg | :target ;");
 
     // "strike" is unknown to the registry but defined in the workspace.
-    const hover = (try hoverAt("(strike a b)", 1, &registry, &index, a)) orelse return error.NoHover;
+    const hover = (try hoverAt("(strike a b)", 1, &registry, &index, memory)) orelse return error.NoHover;
     try testing.expect(std.mem.find(u8, hover.markdown, "strike target dmg") != null);
     // The cross-file hover carries the docstring too (markers stripped), matching
     // the head-name hover in the macro's own file.
@@ -303,14 +284,14 @@ test "hover falls back to the workspace index for a user macro" {
 test "macro hover on the head name shows its derived signature" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // "## doubles x\ndouble x | * :x 2 ;": cursor on "double" (byte 13).
     const source = "## doubles x\ndouble x | * :x 2 ;";
-    const hover = (try hoverAtMacro(source, 13, &registry, null, a)) orelse return error.NoHover;
+    const hover = (try hoverAtMacro(source, 13, &registry, null, memory)) orelse return error.NoHover;
     try testing.expect(std.mem.find(u8, hover.markdown, "double x") != null);
     try testing.expect(std.mem.find(u8, hover.markdown, "_macro_") != null);
     // Docstring markers are stripped.
@@ -321,24 +302,24 @@ test "macro hover on the head name shows its derived signature" {
 test "macro hover inside the body resolves a builtin" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // "double x | * :x 2 ;": "*" sits at byte 11.
-    const hover = (try hoverAtMacro("double x | * :x 2 ;", 11, &registry, null, a)) orelse return error.NoHover;
+    const hover = (try hoverAtMacro("double x | * :x 2 ;", 11, &registry, null, memory)) orelse return error.NoHover;
     try testing.expect(std.mem.find(u8, hover.markdown, "_operation") != null);
 }
 
 test "macro hover on a parameter yields nothing" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // Cursor on the head parameter "x" at byte 7: not a registry name.
-    try testing.expect((try hoverAtMacro("double x | * :x 2 ;", 7, &registry, null, a)) == null);
+    try testing.expect((try hoverAtMacro("double x | * :x 2 ;", 7, &registry, null, memory)) == null);
 }

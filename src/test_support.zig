@@ -42,14 +42,14 @@ test "resultOf reads a framed reply's result" {
 test "nextMessage reads replies in order from one reader" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    const out = try std.mem.concat(a, u8, &.{
-        try framed(a, "{\"n\":1}"),
-        try framed(a, "{\"n\":2}"),
+    const memory = arena.allocator();
+    const out = try std.mem.concat(memory, u8, &.{
+        try framed(memory, "{\"n\":1}"),
+        try framed(memory, "{\"n\":2}"),
     });
     var reader = std.Io.Reader.fixed(out);
-    const first = try nextMessage(&reader, a);
-    const second = try nextMessage(&reader, a);
+    const first = try nextMessage(&reader, memory);
+    const second = try nextMessage(&reader, memory);
     try expectJson("1", first.object.get("n"));
     try expectJson("2", second.object.get("n"));
 }
@@ -61,19 +61,19 @@ test "expectJson rejects a missing field" {
 test "expectJson keeps nested values and escapes exact" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
     const json = "{\"a\":\"x\\n\\\"y\",\"b\":[1,2]}";
-    const value = try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{});
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, memory, json, .{});
     try expectJson(json, value);
 }
 
 test "expectJson handles a value larger than the old 1024-byte buffer" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    const letters = try a.alloc(u8, 1200);
+    const memory = arena.allocator();
+    const letters = try memory.alloc(u8, 1200);
     @memset(letters, 'x');
-    const json = try std.fmt.allocPrint(a, "\"{s}\"", .{letters});
-    const value = try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{});
+    const json = try std.fmt.allocPrint(memory, "\"{s}\"", .{letters});
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, memory, json, .{});
     try expectJson(json, value);
 }

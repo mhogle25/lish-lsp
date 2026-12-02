@@ -63,10 +63,6 @@ pub const Token = struct {
     modifiers: u32 = 0,
 };
 
-/// Map a structural role to an LSP token type. Operators consult the registry:
-/// a keyword-category builtin reads as a keyword, other builtins as functions,
-/// stdlib/host macros as macros, and anything unknown as a plain variable (so an
-/// undefined call is visually distinct from a real one).
 fn typeForRole(role: Role, source: []const u8, span: ast_walk.RoleSpan, registry: *const LishRegistry, index: ?*const WorkspaceIndex) TokenType {
     return switch (role) {
         .string => .string,
@@ -79,10 +75,8 @@ fn typeForRole(role: Role, source: []const u8, span: ast_walk.RoleSpan, registry
     };
 }
 
-/// Classify a callable name. A name the registry does not know but the workspace
-/// index does is a user macro (so it reads as `macro`, not an undefined
-/// `variable`); a name neither knows stays a `variable`.
 fn operatorType(name: []const u8, registry: *const LishRegistry, index: ?*const WorkspaceIndex) TokenType {
+    // A name the registry doesn't know but the workspace index does is a user macro.
     return switch (registry.classifyOperator(name)) {
         .keyword => .keyword,
         .function => .function,
@@ -98,10 +92,7 @@ fn operatorType(name: []const u8, registry: *const LishRegistry, index: ?*const 
 /// macro definitions; everything else is an expression document.
 pub const Language = enum { expression, macro };
 
-/// Parse `source`, walk it, and resolve each span against `registry` into
-/// absolute `Token`s, sorted by start. The intermediate before delta encoding:
-/// a host language (folio-lsp) offsets these into its document and merges them
-/// with its own tokens.
+/// Absolute tokens sorted by start, before delta encoding, so a host language can offset and merge them.
 pub fn collect(
     source: []const u8,
     registry: *const LishRegistry,
@@ -142,9 +133,7 @@ pub fn collect(
     return tokens.toOwnedSlice(allocator);
 }
 
-/// Delta-encode absolute `tokens` (sorted by start) into LSP's u32 stream (5 per
-/// token: deltaLine, deltaStartChar, length, type, modifiers), using
-/// `line_table` to resolve each byte offset to a line/character position.
+/// `tokens` must be sorted by start; each becomes the five numbers the LSP stream wants.
 pub fn deltaEncode(tokens: []const Token, line_table: LineTable, allocator: Allocator) Allocator.Error![]u32 {
     var out: std.ArrayList(u32) = .empty;
     errdefer out.deinit(allocator);
@@ -152,22 +141,20 @@ pub fn deltaEncode(tokens: []const Token, line_table: LineTable, allocator: Allo
     var prev_line: u32 = 0;
     var prev_char: u32 = 0;
     for (tokens) |token| {
-        const pos = line_table.position(token.start);
+        const position = line_table.position(token.start);
         const length = diagnostics_mod.utf16Length(line_table.source[token.start..token.end]);
 
-        const delta_line = pos.line - prev_line;
-        const delta_char = if (delta_line == 0) pos.character - prev_char else pos.character;
+        const delta_line = position.line - prev_line;
+        const delta_char = if (delta_line == 0) position.character - prev_char else position.character;
 
         try out.appendSlice(allocator, &.{ delta_line, delta_char, length, token.token_type.code(), token.modifiers });
 
-        prev_line = pos.line;
-        prev_char = pos.character;
+        prev_line = position.line;
+        prev_char = position.character;
     }
     return out.toOwnedSlice(allocator);
 }
 
-/// Parse `source`, walk it, and return LSP's delta-encoded token stream. The
-/// standalone composition of `collect` + `deltaEncode`.
 pub fn encode(
     source: []const u8,
     line_table: LineTable,
@@ -185,8 +172,6 @@ pub fn encode(
 
 const testing = std.testing;
 
-/// Encode an expression document against a freshly built standard registry and
-/// no workspace index.
 fn encodeStd(source: []const u8, allocator: Allocator) ![]u32 {
     var registry = try LishRegistry.init(allocator);
     defer registry.deinit();
@@ -194,8 +179,6 @@ fn encodeStd(source: []const u8, allocator: Allocator) ![]u32 {
     return encode(source, table, &registry, null, .expression, allocator);
 }
 
-/// Encode a macro-module document against a freshly built standard registry and
-/// no workspace index.
 fn encodeMacroStd(source: []const u8, allocator: Allocator) ![]u32 {
     var registry = try LishRegistry.init(allocator);
     defer registry.deinit();
@@ -206,10 +189,10 @@ fn encodeMacroStd(source: []const u8, allocator: Allocator) ![]u32 {
 test "operator resolves to function via the registry" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(+ 1 2)" -> "+" is a builtin (function), then two numbers.
-    const tokens = try encodeStd("(+ 1 2)", a);
+    const tokens = try encodeStd("(+ 1 2)", memory);
     try testing.expectEqual(@as(usize, 15), tokens.len);
     // "+" at char 1: function (6)
     try testing.expectEqualSlices(u32, &.{ 0, 1, 1, TokenType.function.code(), 0 }, tokens[0..5]);
@@ -222,10 +205,10 @@ test "operator resolves to function via the registry" {
 test "keyword-category builtin resolves to keyword" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(if x)" -> "if" is in the control category: keyword.
-    const tokens = try encodeStd("(if x)", a);
+    const tokens = try encodeStd("(if x)", memory);
     try testing.expectEqual(@as(usize, 10), tokens.len);
     try testing.expectEqualSlices(u32, &.{ 0, 1, 2, TokenType.keyword.code(), 0 }, tokens[0..5]);
     // "x" is an unknown identifier in argument position: variable (3).
@@ -235,9 +218,9 @@ test "keyword-category builtin resolves to keyword" {
 test "unknown operator reads as a variable" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const tokens = try encodeStd("(nope 1)", a);
+    const tokens = try encodeStd("(nope 1)", memory);
     // "nope" at char 1, len 4: not a known op -> variable (3).
     try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TokenType.variable.code(), 0 }, tokens[0..5]);
 }
@@ -245,17 +228,17 @@ test "unknown operator reads as a variable" {
 test "operator unknown to the registry but in the index reads as a macro" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
-    try index.indexSource(a, "file:///lib.lishmacro", "myMacro x | :x ;");
+    try index.indexSource(memory, "file:///lib.lishmacro", "myMacro x | :x ;");
 
-    const table = try LineTable.build("(myMacro 1)", a);
-    const tokens = try encode("(myMacro 1)", table, &registry, &index, .expression, a);
+    const table = try LineTable.build("(myMacro 1)", memory);
+    const tokens = try encode("(myMacro 1)", table, &registry, &index, .expression, memory);
     // "myMacro" at char 1, length 7: not a builtin, but the index knows it -> macro (7).
     try testing.expectEqualSlices(u32, &.{ 0, 1, 7, TokenType.macro.code(), 0 }, tokens[0..5]);
 }
@@ -263,26 +246,26 @@ test "operator unknown to the registry but in the index reads as a macro" {
 test "operator unknown to both registry and index stays a variable" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
 
-    const table = try LineTable.build("(nope 1)", a);
-    const tokens = try encode("(nope 1)", table, &registry, &index, .expression, a);
+    const table = try LineTable.build("(nope 1)", memory);
+    const tokens = try encode("(nope 1)", table, &registry, &index, .expression, memory);
     try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TokenType.variable.code(), 0 }, tokens[0..5]);
 }
 
 test "string literal versus bare identifier" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(cat \"hi\" bye)" -> string then identifier.
-    const tokens = try encodeStd("(cat \"hi\" bye)", a);
+    const tokens = try encodeStd("(cat \"hi\" bye)", memory);
     try testing.expectEqual(@as(usize, 15), tokens.len);
     // "hi" string spans char 5..9, length 4 (quotes included): string (1).
     try testing.expectEqualSlices(u32, &.{ 0, 4, 4, TokenType.string.code(), 0 }, tokens[5..10]);
@@ -293,10 +276,10 @@ test "string literal versus bare identifier" {
 test "comment span folded in alongside ast tokens" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "## hi\n(+ 1 2)" -> comment on line 0, then the expression on line 1.
-    const tokens = try encodeStd("## hi\n(+ 1 2)", a);
+    const tokens = try encodeStd("## hi\n(+ 1 2)", memory);
     // First token is the comment at line 0, char 0, length 5.
     try testing.expectEqualSlices(u32, &.{ 0, 0, 5, TokenType.comment.code(), 0 }, tokens[0..5]);
     // Next is "+" on line 1 (delta 1), char 1.
@@ -306,10 +289,10 @@ test "comment span folded in alongside ast tokens" {
 test "scope ref emits sigil then parameter" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(when :hp)" -> keyword "when", operator ":", parameter "hp".
-    const tokens = try encodeStd("(when :hp)", a);
+    const tokens = try encodeStd("(when :hp)", memory);
     try testing.expectEqual(@as(usize, 15), tokens.len);
     try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TokenType.keyword.code(), 0 }, tokens[0..5]);
     try testing.expectEqualSlices(u32, &.{ 0, 5, 1, TokenType.operator.code(), 0 }, tokens[5..10]);
@@ -319,10 +302,10 @@ test "scope ref emits sigil then parameter" {
 test "macro module: head definition and parameter, registry-aware body" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "double x | * :x 2 ;"
-    const tokens = try encodeMacroStd("double x | * :x 2 ;", a);
+    const tokens = try encodeMacroStd("double x | * :x 2 ;", memory);
     // definition "double" at char 0, length 6: macro (7) -- a macro is the macro
     // color where it's defined too, matching its callsites.
     try testing.expectEqualSlices(u32, &.{ 0, 0, 6, TokenType.macro.code(), 0 }, tokens[0..5]);
@@ -335,9 +318,9 @@ test "macro module: head definition and parameter, registry-aware body" {
 test "macro module folds in a leading docstring comment" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const tokens = try encodeMacroStd("## doc\nid x | :x ;", a);
+    const tokens = try encodeMacroStd("## doc\nid x | :x ;", memory);
     // First token is the comment on line 0.
     try testing.expectEqualSlices(u32, &.{ 0, 0, 6, TokenType.comment.code(), 0 }, tokens[0..5]);
 }
@@ -345,9 +328,9 @@ test "macro module folds in a leading docstring comment" {
 test "empty source returns no tokens" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const tokens = try encodeStd("", a);
+    const tokens = try encodeStd("", memory);
     try testing.expectEqual(@as(usize, 0), tokens.len);
 }
 

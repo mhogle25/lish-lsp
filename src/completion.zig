@@ -53,8 +53,7 @@ pub const Result = struct {
     replace_start: u32,
 };
 
-/// Compute the completions at byte offset `cursor`, or null if completion should
-/// not fire here (inside a string/comment, or right after a `~`).
+/// null where completion shouldn't fire: inside a string or comment, or right after a `~`.
 pub fn collect(
     source: []const u8,
     cursor: u32,
@@ -100,9 +99,9 @@ pub fn collect(
         });
     }
 
-    if (index) |idx| {
-        var it = idx.map.iterator();
-        while (it.next()) |entry| {
+    if (index) |workspace| {
+        var iterator = workspace.map.iterator();
+        while (iterator.next()) |entry| {
             const name = entry.key_ptr.*;
             if (!std.mem.startsWith(u8, name, prefix)) continue;
             if (seen.contains(name)) continue;
@@ -120,9 +119,6 @@ pub fn collect(
     return .{ .items = try items.toOwnedSlice(allocator), .replace_start = replace_start };
 }
 
-/// Completion right after a `:`, the names in scope at the cursor. In an
-/// expression that is the bindings of the enclosing `let`/`map`/`pipe`/... forms;
-/// in a `.lishmacro` body it also includes the enclosing macro's head parameters.
 fn scopeCompletion(
     source: []const u8,
     cursor: u32,
@@ -144,7 +140,7 @@ fn scopeCompletion(
             if (macro_walk.bodyHolding(module, cursor)) |macro| {
                 for (macro.parameters) |param_node| {
                     const param = switch (param_node) {
-                        .valid => |p| p,
+                        .valid => |param| param,
                         .err => continue,
                     };
                     try scope.appendUnique(&names, param.id, allocator);
@@ -164,26 +160,20 @@ fn scopeCompletion(
     return .{ .items = try items.toOwnedSlice(allocator), .replace_start = replace_start };
 }
 
-/// The start of the identifier-byte run ending at `cursor`. Equal to `cursor`
-/// when the character before the cursor is a delimiter (an empty prefix).
 fn wordStart(source: []const u8, cursor: u32) u32 {
     var start = cursor;
     while (start > 0 and isIdentByte(source[start - 1])) start -= 1;
     return start;
 }
 
-/// True for a byte that can appear in a lish identifier/operator name: anything
-/// that is not whitespace, a control byte, a reserved delimiter, or `#`.
-fn isIdentByte(c: u8) bool {
-    if (c <= ' ') return false; // space and all control bytes
-    if (c == token.COMMENT) return false;
-    return !token.isReservedChar(c);
+fn isIdentByte(character: u8) bool {
+    if (character <= ' ') return false; // space and all control bytes
+    if (character == token.COMMENT) return false;
+    return !token.isReservedChar(character);
 }
 
-/// Whether `cursor` sits inside a string literal or a line comment. lish strings
-/// are single-line and comments run to end of line, so scanning the current line
-/// up to the cursor fully determines the context.
 fn inStringOrComment(source: []const u8, cursor: u32) bool {
+    // lish strings are single-line and comments run to the line's end, so scanning this line to the cursor is enough.
     var line_start = cursor;
     while (line_start > 0 and source[line_start - 1] != token.NEWLINE) line_start -= 1;
 
@@ -191,18 +181,18 @@ fn inStringOrComment(source: []const u8, cursor: u32) bool {
     var quote: u8 = 0;
     var i = line_start;
     while (i < cursor) : (i += 1) {
-        const c = source[i];
+        const character = source[i];
         if (in_string) {
-            if (c == token.BACKSLASH) {
+            if (character == token.BACKSLASH) {
                 i += 1; // skip the escaped byte
                 continue;
             }
-            if (c == quote) in_string = false;
+            if (character == quote) in_string = false;
         } else {
-            if (c == token.COMMENT) return true; // comment runs to end of line
-            if (c == token.QUOTE_DOUBLE or c == token.QUOTE_SINGLE) {
+            if (character == token.COMMENT) return true; // comment runs to end of line
+            if (character == token.QUOTE_DOUBLE or character == token.QUOTE_SINGLE) {
                 in_string = true;
-                quote = c;
+                quote = character;
             }
         }
     }
@@ -229,13 +219,13 @@ fn contains(result: Result, name: []const u8) bool {
 test "completes a builtin prefix in operator position" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // "(ma": cursor at end, prefix "ma".
-    const result = (try collect("(ma", 3, &registry, null, .expression, a)) orelse return error.NoCompletion;
+    const result = (try collect("(ma", 3, &registry, null, .expression, memory)) orelse return error.NoCompletion;
     try testing.expectEqual(@as(u32, 1), result.replace_start); // after "("
     try testing.expect(contains(result, "map"));
     try testing.expect(contains(result, "max"));
@@ -246,13 +236,13 @@ test "completes a builtin prefix in operator position" {
 test "completes after a single-term sigil" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // "$no": single-term call prefix "no".
-    const result = (try collect("$no", 3, &registry, null, .expression, a)) orelse return error.NoCompletion;
+    const result = (try collect("$no", 3, &registry, null, .expression, memory)) orelse return error.NoCompletion;
     try testing.expectEqual(@as(u32, 1), result.replace_start);
     try testing.expect(std.mem.startsWith(u8, result.items[0].label, "no"));
 }
@@ -260,29 +250,29 @@ test "completes after a single-term sigil" {
 test "scope completion offers nothing with no bindings in scope" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // ":ma" is a scope reference but nothing is bound at top level: a result with
     // no items (not the vocabulary, and not null).
-    const result = (try collect(":ma", 3, &registry, null, .expression, a)) orelse return error.NoResult;
+    const result = (try collect(":ma", 3, &registry, null, .expression, memory)) orelse return error.NoResult;
     try testing.expectEqual(@as(usize, 0), result.items.len);
 }
 
 test "scope completion offers a let binding after a colon" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // "(let total 0 (+ :t": completing ":t" inside the body offers `total`.
     const source = "(let total 0 (+ :t";
     const cursor: u32 = @intCast(source.len);
-    const result = (try collect(source, cursor, &registry, null, .expression, a)) orelse return error.NoResult;
+    const result = (try collect(source, cursor, &registry, null, .expression, memory)) orelse return error.NoResult;
     try testing.expect(contains(result, "total"));
     for (result.items) |item| try testing.expectEqual(Kind.variable, item.kind);
 }
@@ -290,9 +280,9 @@ test "scope completion offers a let binding after a colon" {
 test "scope completion offers macro head params in a body" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // "double x | (* :x": completing ":x" in the body offers the head param.
@@ -300,23 +290,23 @@ test "scope completion offers macro head params in a body" {
     // sits right after ":x".
     const source = "double x | (* :x";
     const cursor: u32 = @intCast(source.len);
-    const result = (try collect(source, cursor, &registry, null, .macro, a)) orelse return error.NoResult;
+    const result = (try collect(source, cursor, &registry, null, .macro, memory)) orelse return error.NoResult;
     try testing.expect(contains(result, "x"));
 }
 
 test "scope completion in one macro's body doesn't offer a later macro's params" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // Nothing is typed after the ":" in double's body, so every name in scope is
     // offered; triple's `y` isn't in scope there.
     const source = "double x | * : 2 ;\ntriple y | * :y 3 ;";
     const cursor: u32 = 14;
-    const result = (try collect(source, cursor, &registry, null, .macro, a)) orelse return error.NoResult;
+    const result = (try collect(source, cursor, &registry, null, .macro, memory)) orelse return error.NoResult;
     try testing.expect(contains(result, "x"));
     try testing.expect(!contains(result, "y"));
 }
@@ -324,35 +314,35 @@ test "scope completion in one macro's body doesn't offer a later macro's params"
 test "suppresses completion inside a string" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // Cursor inside the open string literal.
-    try testing.expect((try collect("(f \"ma", 6, &registry, null, .expression, a)) == null);
+    try testing.expect((try collect("(f \"ma", 6, &registry, null, .expression, memory)) == null);
 }
 
 test "suppresses completion inside a comment" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
-    try testing.expect((try collect("# ma", 4, &registry, null, .expression, a)) == null);
+    try testing.expect((try collect("# ma", 4, &registry, null, .expression, memory)) == null);
 }
 
 test "empty prefix after an open paren offers the vocabulary" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
-    const result = (try collect("(", 1, &registry, null, .expression, a)) orelse return error.NoCompletion;
+    const result = (try collect("(", 1, &registry, null, .expression, memory)) orelse return error.NoCompletion;
     try testing.expectEqual(@as(u32, 1), result.replace_start);
     try testing.expect(result.items.len > 50); // the whole vocabulary
     try testing.expect(contains(result, "if"));
@@ -361,16 +351,16 @@ test "empty prefix after an open paren offers the vocabulary" {
 test "includes a workspace macro and dedupes against the vocabulary" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
-    try index.indexSource(a, "file:///lib.lishmacro", "myhelper x | :x ;");
+    try index.indexSource(memory, "file:///lib.lishmacro", "myhelper x | :x ;");
 
-    const result = (try collect("(my", 3, &registry, &index, .expression, a)) orelse return error.NoCompletion;
+    const result = (try collect("(my", 3, &registry, &index, .expression, memory)) orelse return error.NoCompletion;
     try testing.expect(contains(result, "myhelper"));
 
     // No label appears twice.
@@ -384,13 +374,13 @@ test "includes a workspace macro and dedupes against the vocabulary" {
 test "symbolic operator name is part of the prefix" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var registry = try LishRegistry.init(a);
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     // "(?": prefix "?" should reach the random ops "?" and "?<".
-    const result = (try collect("(?", 2, &registry, null, .expression, a)) orelse return error.NoCompletion;
+    const result = (try collect("(?", 2, &registry, null, .expression, memory)) orelse return error.NoCompletion;
     try testing.expectEqual(@as(u32, 1), result.replace_start);
     try testing.expect(contains(result, "?"));
     try testing.expect(contains(result, "?<"));

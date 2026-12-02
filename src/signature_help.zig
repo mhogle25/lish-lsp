@@ -44,8 +44,7 @@ const Rendered = struct {
     params: []const []const u8,
 };
 
-/// Compute signature help at byte offset `cursor`, or null if the cursor is not
-/// inside a known call's arguments.
+/// null when the cursor isn't inside a known call's arguments.
 pub fn at(
     source: []const u8,
     cursor: u32,
@@ -124,10 +123,8 @@ fn findCall(node: *const AstNode, cursor: u32, registry: *const LishRegistry) ?C
     }
 }
 
-/// Whether `cursor` is inside `node`. An unclosed expression (missing close
-/// bracket) extends to the cursor, so help still fires while the call is being
-/// typed and the cursor sits in its trailing whitespace.
 fn containsCursor(node: *const AstNode, cursor: u32) bool {
+    // A call closed by the wrong bracket still holds a cursor just past it.
     if (cursor < node.position.start) return false;
     if (cursor <= node.position.end) return true;
     return switch (node.body) {
@@ -143,9 +140,8 @@ fn argIndexAt(args: []const *const AstNode, cursor: u32) ?usize {
     return null;
 }
 
-/// The parameter index being filled: the number of arguments that end strictly
-/// before the cursor (an argument whose end is at the cursor is still being typed).
 fn activeParam(args: []const *const AstNode, cursor: u32) u32 {
+    // An argument ending at the cursor is still being typed.
     var count: u32 = 0;
     for (args) |arg| {
         if (arg.position.end < cursor) count += 1;
@@ -166,11 +162,11 @@ fn helpAt(source: []const u8, cursor: u32, allocator: Allocator) !?Help {
 test "active parameter advances with the cursor" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(clamp 0 10 )": `clamp v lo hi`; cursor in the third argument slot.
     const source = "(clamp 0 10 ";
-    const help = (try helpAt(source, @intCast(source.len), a)) orelse return error.NoHelp;
+    const help = (try helpAt(source, @intCast(source.len), memory)) orelse return error.NoHelp;
     try testing.expectEqualStrings("clamp v lo hi", help.label);
     try testing.expectEqual(@as(u32, 2), help.active); // on "hi"
 }
@@ -178,10 +174,10 @@ test "active parameter advances with the cursor" {
 test "first parameter right after the op name" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     const source = "(clamp ";
-    const help = (try helpAt(source, @intCast(source.len), a)) orelse return error.NoHelp;
+    const help = (try helpAt(source, @intCast(source.len), memory)) orelse return error.NoHelp;
     try testing.expectEqual(@as(u32, 0), help.active);
     try testing.expectEqual(@as(usize, 3), help.params.len);
 }
@@ -189,11 +185,11 @@ test "first parameter right after the op name" {
 test "innermost call wins" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(+ 1 (clamp 0 ": cursor inside the inner clamp call (`clamp v lo hi`).
     const source = "(+ 1 (clamp 0 ";
-    const help = (try helpAt(source, @intCast(source.len), a)) orelse return error.NoHelp;
+    const help = (try helpAt(source, @intCast(source.len), memory)) orelse return error.NoHelp;
     try testing.expectEqualStrings("clamp v lo hi", help.label);
     try testing.expectEqual(@as(u32, 1), help.active); // on "lo"
 }
@@ -201,29 +197,29 @@ test "innermost call wins" {
 test "variadic parameter stays highlighted past the named ones" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(+ 1 2 3 ": `+ a b ...`; the 3rd+ args clamp onto the last param.
     const source = "(+ 1 2 3 ";
-    const help = (try helpAt(source, @intCast(source.len), a)) orelse return error.NoHelp;
+    const help = (try helpAt(source, @intCast(source.len), memory)) orelse return error.NoHelp;
     try testing.expectEqual(@as(u32, 1), help.active); // clamped onto "b"
 }
 
 test "cursor on the op name yields no help" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(clam": still typing the op name.
-    try testing.expect((try helpAt("(clam", 5, a)) == null);
+    try testing.expect((try helpAt("(clam", 5, memory)) == null);
 }
 
 test "unknown op yields no help" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    try testing.expect((try helpAt("(nope 1 ", 8, a)) == null);
+    try testing.expect((try helpAt("(nope 1 ", 8, memory)) == null);
 }
 
 test "help stays on a call closed by the wrong bracket while the cursor sits in the space after it" {
@@ -237,13 +233,13 @@ test "help stays on a call closed by the wrong bracket while the cursor sits in 
 test "in a macro module, help comes from the macro whose body holds the cursor" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    var registry = try LishRegistry.init(a);
+    const memory = arena.allocator();
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     const source = "first x | + :x 1 ;\nsecond y | clamp :y 0 1 ;";
     const cursor: u32 = @intCast((std.mem.find(u8, source, ":y 0") orelse return error.TestPieceMissing) + 3);
-    const help = (try at(source, cursor, &registry, .macro, a)) orelse return error.NoHelp;
+    const help = (try at(source, cursor, &registry, .macro, memory)) orelse return error.NoHelp;
     try testing.expectEqualStrings("clamp v lo hi", help.label);
     try testing.expectEqual(@as(u32, 1), help.active);
 }
@@ -251,12 +247,12 @@ test "in a macro module, help comes from the macro whose body holds the cursor" 
 test "findCall returns the operation it matched" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    var registry = try LishRegistry.init(a);
+    const memory = arena.allocator();
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     const source = "(+ 1 ";
-    const root = try lish.parser.parse(a, source);
+    const root = try lish.parser.parse(memory, source);
     const call = findCall(root, @intCast(source.len), &registry) orelse return error.NoCall;
     try testing.expectEqualStrings("+", call.name);
     try testing.expectEqual(@as(u32, 1), call.active);
@@ -268,15 +264,15 @@ test "findCall returns the operation it matched" {
 test "findCall returns the macro it matched" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
-    var registry = try LishRegistry.init(a);
+    const memory = arena.allocator();
+    var registry = try LishRegistry.init(memory);
     defer registry.deinit();
 
     const source = "(clamp 0 10 ";
-    const root = try lish.parser.parse(a, source);
+    const root = try lish.parser.parse(memory, source);
     const call = findCall(root, @intCast(source.len), &registry) orelse return error.NoCall;
     try testing.expect(call.definition == .macro);
     try testing.expectEqual(registry.registry.getMacro("clamp").?, call.definition.macro);
-    const help = (try at(source, @intCast(source.len), &registry, .expression, a)) orelse return error.NoHelp;
+    const help = (try at(source, @intCast(source.len), &registry, .expression, memory)) orelse return error.NoHelp;
     try testing.expectEqualStrings("clamp v lo hi", help.label);
 }

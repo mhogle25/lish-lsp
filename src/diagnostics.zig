@@ -25,27 +25,27 @@ pub const Diagnostic = struct {
     message: []const u8,
 };
 
-/// Walk the AST and append every error node (and bracket error) found.
+/// Every parse error node and bracket error in the tree.
 pub fn collect(node: *const AstNode, out: *std.ArrayList(Diagnostic), allocator: Allocator) Allocator.Error!void {
     switch (node.body) {
-        .err => |e| try out.append(allocator, .{
+        .err => |problem| try out.append(allocator, .{
             .start_byte = node.position.start,
             .end_byte = node.position.end,
             .severity = .err,
-            .message = e.message,
+            .message = problem.message,
         }),
         .expression => |expr| {
-            if (expr.open_err) |oe| try out.append(allocator, .{
-                .start_byte = oe.position.start,
-                .end_byte = oe.position.end,
+            if (expr.open_err) |open_problem| try out.append(allocator, .{
+                .start_byte = open_problem.position.start,
+                .end_byte = open_problem.position.end,
                 .severity = .err,
-                .message = oe.message,
+                .message = open_problem.message,
             });
-            if (expr.close_err) |ce| try out.append(allocator, .{
-                .start_byte = ce.position.start,
-                .end_byte = ce.position.end,
+            if (expr.close_err) |close_problem| try out.append(allocator, .{
+                .start_byte = close_problem.position.start,
+                .end_byte = close_problem.position.end,
                 .severity = .err,
-                .message = ce.message,
+                .message = close_problem.message,
             });
             try collect(expr.id, out, allocator);
             for (expr.args) |arg| try collect(arg, out, allocator);
@@ -55,21 +55,19 @@ pub fn collect(node: *const AstNode, out: *std.ArrayList(Diagnostic), allocator:
     }
 }
 
-/// Walk a parsed macro module and append every error: module-level parse
-/// errors, malformed heads (bad id or parameter), and errors inside each
-/// macro's body expression (via `collect`).
+/// Every error in a macro module: parse errors, bad heads and parameters, and errors inside each body.
 pub fn collectMacro(module: lish.macro_parser.AstMacroModule, out: *std.ArrayList(Diagnostic), allocator: Allocator) Allocator.Error!void {
     for (module.macros) |node| {
         switch (node) {
-            .err => |e| try out.append(allocator, macroError(e)),
+            .err => |problem| try out.append(allocator, macroError(problem)),
             .macro => |macro| {
                 switch (macro.id) {
-                    .err => |e| try out.append(allocator, macroError(e)),
+                    .err => |problem| try out.append(allocator, macroError(problem)),
                     .valid => {},
                 }
                 for (macro.parameters) |param| {
                     switch (param) {
-                        .err => |e| try out.append(allocator, macroError(e)),
+                        .err => |problem| try out.append(allocator, macroError(problem)),
                         .valid => {},
                     }
                 }
@@ -79,8 +77,8 @@ pub fn collectMacro(module: lish.macro_parser.AstMacroModule, out: *std.ArrayLis
     }
 }
 
-fn macroError(e: lish.macro_parser.MacroError) Diagnostic {
-    return .{ .start_byte = e.start, .end_byte = e.end, .severity = .err, .message = e.message };
+fn macroError(problem: lish.macro_parser.MacroError) Diagnostic {
+    return .{ .start_byte = problem.start, .end_byte = problem.end, .severity = .err, .message = problem.message };
 }
 
 /// Maps byte offsets to LSP positions (line, UTF-16 character) and back, by
@@ -116,22 +114,19 @@ pub const LineTable = struct {
     /// Translate a byte offset to {line, character}, with `character` in UTF-16
     /// code units, as the LSP spec counts it.
     pub fn position(table: LineTable, byte: u32) Position {
-        var lo: usize = 0;
-        var hi: usize = table.line_starts.len;
-        while (lo < hi) {
-            const mid = (lo + hi) / 2;
-            if (table.line_starts[mid] <= byte) lo = mid + 1 else hi = mid;
+        var low: usize = 0;
+        var high: usize = table.line_starts.len;
+        while (low < high) {
+            const middle = (low + high) / 2;
+            if (table.line_starts[middle] <= byte) low = middle + 1 else high = middle;
         }
-        const line_index: u32 = @intCast(lo - 1);
+        const line_index: u32 = @intCast(low - 1);
         const line_start = table.line_starts[line_index];
         const character = if (table.ascii_lines[line_index]) byte - line_start else utf16Length(table.source[line_start..byte]);
         return .{ .line = line_index, .character = character };
     }
 
-    /// Translate an LSP {line, character} back to a byte offset. The inverse of
-    /// `position`. A line past the end clamps to the last line, and a character
-    /// past the line's end to its end, as the LSP spec says. A character inside
-    /// an emoji's surrogate pair lands on the emoji's start.
+    /// The inverse of `position`; a line past the end clamps to the last line and a character past a line's end to its end.
     pub fn byteAt(table: LineTable, line: u32, character: u32) u32 {
         const line_index = @min(line, table.line_starts.len - 1);
         const line_start = table.line_starts[line_index];
@@ -189,11 +184,11 @@ fn utf16UnitsStartingAt(byte: u8) u32 {
 test "collect finds top-level syntax error" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const root = try lish.parser.parse(a, "(+ 1 2");
+    const root = try lish.parser.parse(memory, "(+ 1 2");
     var diags: std.ArrayList(Diagnostic) = .empty;
-    try collect(root, &diags, a);
+    try collect(root, &diags, memory);
 
     try std.testing.expect(diags.items.len >= 1);
 }
@@ -201,11 +196,11 @@ test "collect finds top-level syntax error" {
 test "collect finds bracket errors on expressions" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const root = try lish.parser.parse(a, "+ 1 2)");
+    const root = try lish.parser.parse(memory, "+ 1 2)");
     var diags: std.ArrayList(Diagnostic) = .empty;
-    try collect(root, &diags, a);
+    try collect(root, &diags, memory);
 
     try std.testing.expect(diags.items.len >= 1);
 }
@@ -213,11 +208,11 @@ test "collect finds bracket errors on expressions" {
 test "collect finds nothing for valid input" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const root = try lish.parser.parse(a, "(+ 1 2)");
+    const root = try lish.parser.parse(memory, "(+ 1 2)");
     var diags: std.ArrayList(Diagnostic) = .empty;
-    try collect(root, &diags, a);
+    try collect(root, &diags, memory);
 
     try std.testing.expectEqual(@as(usize, 0), diags.items.len);
 }
@@ -225,35 +220,35 @@ test "collect finds nothing for valid input" {
 test "collectMacro finds a malformed-head error" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // A bare `~` with no parameter name is a head error.
-    const module = try lish.macro_parser.parseMacroModule(a, "foo ~ | :foo ;");
+    const module = try lish.macro_parser.parseMacroModule(memory, "foo ~ | :foo ;");
     var diags: std.ArrayList(Diagnostic) = .empty;
-    try collectMacro(module, &diags, a);
+    try collectMacro(module, &diags, memory);
     try std.testing.expect(diags.items.len >= 1);
 }
 
 test "collectMacro finds a body error" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // Unbalanced bracket inside the body.
-    const module = try lish.macro_parser.parseMacroModule(a, "foo x | (+ :x 1 ;");
+    const module = try lish.macro_parser.parseMacroModule(memory, "foo x | (+ :x 1 ;");
     var diags: std.ArrayList(Diagnostic) = .empty;
-    try collectMacro(module, &diags, a);
+    try collectMacro(module, &diags, memory);
     try std.testing.expect(diags.items.len >= 1);
 }
 
 test "collectMacro finds nothing for a valid module" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const module = try lish.macro_parser.parseMacroModule(a, "double x | * :x 2 ;");
+    const module = try lish.macro_parser.parseMacroModule(memory, "double x | * :x 2 ;");
     var diags: std.ArrayList(Diagnostic) = .empty;
-    try collectMacro(module, &diags, a);
+    try collectMacro(module, &diags, memory);
     try std.testing.expectEqual(@as(usize, 0), diags.items.len);
 }
 

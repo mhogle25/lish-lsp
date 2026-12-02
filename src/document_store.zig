@@ -15,23 +15,22 @@ pub const Document = struct {
 
 pub const DocumentStore = struct {
     allocator: Allocator,
-    map: std.StringHashMapUnmanaged(Document) = .{},
+    map: std.StringHashMapUnmanaged(Document) = .empty,
 
     pub fn init(allocator: Allocator) DocumentStore {
         return .{ .allocator = allocator };
     }
 
     pub fn deinit(store: *DocumentStore) void {
-        var it = store.map.iterator();
-        while (it.next()) |entry| {
+        var iterator = store.map.iterator();
+        while (iterator.next()) |entry| {
             store.allocator.free(entry.key_ptr.*);
             store.allocator.free(entry.value_ptr.text);
         }
         store.map.deinit(store.allocator);
     }
 
-    /// Insert a document or replace an existing one (didOpen semantics:
-    /// the spec treats a second open as an update).
+    /// Inserts or replaces: a second didOpen is an update, as the spec says.
     pub fn open(store: *DocumentStore, uri: []const u8, text: []const u8, version: ?i64) !void {
         if (store.map.getEntry(uri)) |entry| {
             const new_text = try store.allocator.dupe(u8, text);
@@ -57,9 +56,9 @@ pub const DocumentStore = struct {
     }
 
     pub fn close(store: *DocumentStore, uri: []const u8) void {
-        const kv = store.map.fetchRemove(uri) orelse return;
-        store.allocator.free(kv.key);
-        store.allocator.free(kv.value.text);
+        const entry = store.map.fetchRemove(uri) orelse return;
+        store.allocator.free(entry.key);
+        store.allocator.free(entry.value.text);
     }
 
     pub fn get(store: *DocumentStore, uri: []const u8) ?Document {

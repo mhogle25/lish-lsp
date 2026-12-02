@@ -51,8 +51,6 @@ pub const Symbol = struct {
     category: ?[]const u8,
 };
 
-/// Classify an operation by its category stamp: a keyword-category member reads
-/// as a keyword, everything else as a function.
 fn classifyOp(op: Operation) OperatorClass {
     if (op.category) |category| {
         for (KEYWORD_CATEGORIES) |keyword_category| {
@@ -62,15 +60,14 @@ fn classifyOp(op: Operation) OperatorClass {
     return .function;
 }
 
-/// Registered for host vocabulary ops so their metadata is discoverable; never
-/// executed (the server only reads op metadata, it never calls an op).
 fn vocabularyNoop(args: lish.Args) lish.exec.ExecError!?lish.Value {
+    // Host vocabulary ops are metadata only: the server reads them and never runs them.
     _ = args;
     return null;
 }
 
-/// lish's own vocabulary is fixed, so a refused name in it is a bug in lish.
 fn outOfMemoryOrPanic(registry: *const Registry, err: lish.exec.RegisterOperationError) Allocator.Error {
+    // lish's own vocabulary is fixed, so a refused name in it is a bug in lish.
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => |refusal| std.debug.panic("lish's vocabulary was refused: {s} '{s}'", .{ @errorName(refusal), registry.refused_name orelse "" }),
@@ -94,8 +91,8 @@ pub fn destroyShared(allocator: Allocator, shared: *Registry) void {
     allocator.destroy(shared);
 }
 
-/// `makeShared` always freezes, so an unfrozen parent is a bug in lish-lsp.
 fn childOf(allocator: Allocator, shared: *const Registry) Registry {
+    // `makeShared` always freezes, so an unfrozen parent is a bug in lish-lsp.
     return Registry.initChild(allocator, shared) catch |err| switch (err) {
         error.ParentNotFrozen => std.debug.panic("lish-lsp's shared registry was not frozen", .{}),
     };
@@ -153,11 +150,7 @@ pub const LishRegistry = struct {
 
     pub const VocabularyError = std.json.ParseError(std.json.Scanner) || error{RegistryFrozen};
 
-    /// Merge a host vocabulary (a `lish --dump-ops` JSON array) into the registry
-    /// as metadata-only operations, so completion, hover, snippets and scope
-    /// analysis treat host ops exactly like builtins. A name already known is
-    /// skipped, so a host vocabulary cannot shadow the core. Returns the count
-    /// merged. On a parse error, `failure_offset` gets the byte where it stopped.
+    /// A name already known is skipped, so a host can't shadow the core; on a parse error `failure_offset` gets the byte where it stopped.
     pub fn loadVocabulary(self: *LishRegistry, json_bytes: []const u8, failure_offset: ?*usize) VocabularyError!usize {
         var scanner = std.json.Scanner.initCompleteInput(self.allocator, json_bytes);
         defer scanner.deinit();
@@ -204,7 +197,6 @@ pub const LishRegistry = struct {
         return count;
     }
 
-    /// Classify a name appearing in callable (operator) position.
     pub fn classifyOperator(self: *const LishRegistry, name: []const u8) OperatorClass {
         if (self.registry.getOperation(name)) |op| return classifyOp(op);
         if (self.registry.getMacro(name) != null) return .macro;
@@ -224,17 +216,14 @@ pub const LishRegistry = struct {
         snippet: []const u8,
     };
 
-    /// Render an operation's structured signature to its display string,
-    /// allocated in the registry's macro arena (lives as long as the registry).
     fn renderSignature(self: *LishRegistry, op: Operation, name: []const u8) Allocator.Error![]const u8 {
         var signature: std.Io.Writer.Allocating = .init(self.registry.macroAllocator());
         op.signature.render(&signature.writer, name) catch return error.OutOfMemory;
         return signature.written();
     }
 
-    /// Build an op's completion snippet: a placeholder per non-optional
-    /// parameter (optionals are left for the user to add).
     fn opSnippet(self: *LishRegistry, op: Operation, name: []const u8) Allocator.Error![]const u8 {
+        // Optional parameters get no placeholder; the user adds them.
         var builder = try snippet.Builder.init(self.registry.macroAllocator(), name);
         for (op.signature.params) |param| {
             if (param.arity == .optional) continue;
@@ -243,16 +232,13 @@ pub const LishRegistry = struct {
         return builder.finish();
     }
 
-    /// Build a macro's completion snippet: a placeholder per parameter.
     fn macroSnippet(self: *LishRegistry, macro: *const Macro, name: []const u8) Allocator.Error![]const u8 {
         var builder = try snippet.Builder.init(self.registry.macroAllocator(), name);
         for (macro.parameters) |param| try builder.add(param.id);
         return builder.finish();
     }
 
-    /// Append every operation and macro whose name starts with `prefix` to
-    /// `out`. Macro signatures are rendered into the registry's macro arena
-    /// (live as long as the registry); `out`'s storage uses `allocator`.
+    /// Rendered signatures and snippets live in the registry's macro arena; `out`'s storage uses `allocator`.
     pub fn collectMatching(
         self: *LishRegistry,
         prefix: []const u8,
@@ -290,9 +276,7 @@ pub const LishRegistry = struct {
         }
     }
 
-    /// Resolve a name to its documentation entry, or null if unknown. A rendered
-    /// macro signature is allocated into the registry's macro arena (lives as
-    /// long as the registry).
+    /// A rendered macro signature lives in the registry's macro arena.
     pub fn lookup(self: *LishRegistry, name: []const u8) Allocator.Error!?Symbol {
         if (self.registry.getOperation(name)) |op| {
             return .{
@@ -320,42 +304,42 @@ pub const LishRegistry = struct {
 };
 
 test "classifyOperator distinguishes keyword, function, macro, unknown" {
-    var lr = try LishRegistry.init(std.testing.allocator);
-    defer lr.deinit();
+    var registry = try LishRegistry.init(std.testing.allocator);
+    defer registry.deinit();
 
-    try std.testing.expectEqual(OperatorClass.keyword, lr.classifyOperator("if"));
-    try std.testing.expectEqual(OperatorClass.keyword, lr.classifyOperator("let"));
-    try std.testing.expectEqual(OperatorClass.function, lr.classifyOperator("+"));
-    try std.testing.expectEqual(OperatorClass.unknown, lr.classifyOperator("definitely-not-an-op"));
+    try std.testing.expectEqual(OperatorClass.keyword, registry.classifyOperator("if"));
+    try std.testing.expectEqual(OperatorClass.keyword, registry.classifyOperator("let"));
+    try std.testing.expectEqual(OperatorClass.function, registry.classifyOperator("+"));
+    try std.testing.expectEqual(OperatorClass.unknown, registry.classifyOperator("definitely-not-an-op"));
 }
 
 test "lookup returns operation signature and description" {
-    var lr = try LishRegistry.init(std.testing.allocator);
-    defer lr.deinit();
+    var registry = try LishRegistry.init(std.testing.allocator);
+    defer registry.deinit();
 
-    const sym = (try lr.lookup("+")) orelse return error.MissingSymbol;
-    try std.testing.expectEqual(@as(@TypeOf(sym.kind), .operation), sym.kind);
-    try std.testing.expect(sym.signature.len > 0);
-    try std.testing.expect(sym.description.len > 0);
+    const symbol = (try registry.lookup("+")) orelse return error.MissingSymbol;
+    try std.testing.expectEqual(@as(@TypeOf(symbol.kind), .operation), symbol.kind);
+    try std.testing.expect(symbol.signature.len > 0);
+    try std.testing.expect(symbol.description.len > 0);
 }
 
 test "lookup of unknown name returns null" {
-    var lr = try LishRegistry.init(std.testing.allocator);
-    defer lr.deinit();
+    var registry = try LishRegistry.init(std.testing.allocator);
+    defer registry.deinit();
 
-    try std.testing.expect((try lr.lookup("definitely-not-an-op")) == null);
+    try std.testing.expect((try registry.lookup("definitely-not-an-op")) == null);
 }
 
 test "collectMatching returns prefix-matching ops and macros" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var lr = try LishRegistry.init(a);
-    defer lr.deinit();
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
 
     var out: std.ArrayList(LishRegistry.Candidate) = .empty;
-    try lr.collectMatching("cl", &out, a);
+    try registry.collectMatching("cl", &out, memory);
 
     // "clamp" / "clamp01" are stdlib macros; everything returned starts with "cl".
     try std.testing.expect(out.items.len > 0);
@@ -370,10 +354,10 @@ test "collectMatching returns prefix-matching ops and macros" {
 test "loadVocabulary merges host ops with structured param roles" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var lr = try LishRegistry.init(a);
-    defer lr.deinit();
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
 
     const json =
         \\[
@@ -386,19 +370,19 @@ test "loadVocabulary merges host ops with structured param roles" {
         \\    ] }
         \\]
     ;
-    const merged = try lr.loadVocabulary(json, null);
+    const merged = try registry.loadVocabulary(json, null);
     try std.testing.expectEqual(@as(usize, 1), merged);
 
     // Visible as a known operator (so semantic tokens stop flagging it unknown).
-    try std.testing.expectEqual(OperatorClass.function, lr.classifyOperator("each"));
+    try std.testing.expectEqual(OperatorClass.function, registry.classifyOperator("each"));
 
     // Hover re-renders the signature from the structured params + description.
-    const sym = (try lr.lookup("each")) orelse return error.MissingSymbol;
-    try std.testing.expectEqualStrings("each item list body -> $none", sym.signature);
-    try std.testing.expectEqualStrings("Iterate.", sym.description);
+    const symbol = (try registry.lookup("each")) orelse return error.MissingSymbol;
+    try std.testing.expectEqualStrings("each item list body -> $none", symbol.signature);
+    try std.testing.expectEqualStrings("Iterate.", symbol.description);
 
     // The fidelity point: param roles survive, so scope/binding analysis works.
-    const op = lr.registry.getOperation("each").?;
+    const op = registry.registry.getOperation("each").?;
     try std.testing.expectEqual(lish.Param.Role.binding, op.signature.params[0].role);
     try std.testing.expectEqual(lish.Param.Role.value, op.signature.params[1].role);
     try std.testing.expectEqual(lish.Param.Role.body, op.signature.params[2].role);
@@ -407,10 +391,10 @@ test "loadVocabulary merges host ops with structured param roles" {
 test "loadVocabulary round-trips param and return types" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var lr = try LishRegistry.init(a);
-    defer lr.deinit();
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
 
     const json =
         \\[
@@ -422,13 +406,13 @@ test "loadVocabulary round-trips param and return types" {
         \\    ] }
         \\]
     ;
-    try std.testing.expectEqual(@as(usize, 1), try lr.loadVocabulary(json, null));
+    try std.testing.expectEqual(@as(usize, 1), try registry.loadVocabulary(json, null));
 
     // Structured types survive the dump -> parse -> render round-trip.
-    const sym = (try lr.lookup("clampish")) orelse return error.MissingSymbol;
-    try std.testing.expectEqualStrings("clampish lo:number x -> number|$none", sym.signature);
+    const symbol = (try registry.lookup("clampish")) orelse return error.MissingSymbol;
+    try std.testing.expectEqualStrings("clampish lo:number x -> number|$none", symbol.signature);
 
-    const op = lr.registry.getOperation("clampish").?;
+    const op = registry.registry.getOperation("clampish").?;
     try std.testing.expectEqual(lish.LishType.number, op.signature.params[0].type);
     try std.testing.expectEqual(lish.LishType.any, op.signature.params[1].type);
 }
@@ -436,35 +420,35 @@ test "loadVocabulary round-trips param and return types" {
 test "loadVocabulary does not shadow a builtin" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var lr = try LishRegistry.init(a);
-    defer lr.deinit();
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
 
-    const merged = try lr.loadVocabulary(
+    const merged = try registry.loadVocabulary(
         \\[ { "name": "map", "description": "evil override", "returns": "any", "params": [] } ]
     , null);
     try std.testing.expectEqual(@as(usize, 0), merged);
-    const sym = (try lr.lookup("map")).?;
-    try std.testing.expect(!std.mem.eql(u8, sym.description, "evil override"));
+    const symbol = (try registry.lookup("map")).?;
+    try std.testing.expect(!std.mem.eql(u8, symbol.description, "evil override"));
 }
 
 test "loadVocabulary rejects malformed JSON" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var lr = try LishRegistry.init(a);
-    defer lr.deinit();
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
 
-    try std.testing.expectError(error.SyntaxError, lr.loadVocabulary("[{\"name\" \"x\"}]", null));
+    try std.testing.expectError(error.SyntaxError, registry.loadVocabulary("[{\"name\" \"x\"}]", null));
 }
 
 test "loadVocabulary refuses an unknown role, arity, type or field, and says where it stopped" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var lr = try LishRegistry.init(arena.allocator());
-    defer lr.deinit();
+    var registry = try LishRegistry.init(arena.allocator());
+    defer registry.deinit();
 
     const cases = [_]struct { json: []const u8, expected: anyerror, stopped_after: []const u8 }{
         .{ .json = "[{\"name\":\"each\",\"params\":[{\"name\":\"item\",\"role\":\"bindng\"}]}]", .expected = error.InvalidEnumTag, .stopped_after = "\"bindng\"" },
@@ -474,41 +458,41 @@ test "loadVocabulary refuses an unknown role, arity, type or field, and says whe
     };
     for (cases) |case| {
         var failure_offset: usize = 0;
-        try std.testing.expectError(case.expected, lr.loadVocabulary(case.json, &failure_offset));
+        try std.testing.expectError(case.expected, registry.loadVocabulary(case.json, &failure_offset));
         try std.testing.expect(std.mem.endsWith(u8, case.json[0..failure_offset], case.stopped_after));
     }
-    try std.testing.expect(lr.registry.getOperation("each") == null);
+    try std.testing.expect(registry.registry.getOperation("each") == null);
 }
 
 test "loadVocabulary keeps its strings after the file's bytes are gone" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    var lr = try LishRegistry.init(arena.allocator());
-    defer lr.deinit();
+    var registry = try LishRegistry.init(arena.allocator());
+    defer registry.deinit();
 
     const bytes = try std.testing.allocator.dupe(u8, "[{\"name\":\"each\",\"category\":\"host\",\"description\":\"Iterate.\",\"returns\":{\"literal\":\"done\"},\"params\":[{\"name\":\"item\",\"role\":\"binding\"}]}]");
-    _ = try lr.loadVocabulary(bytes, null);
+    _ = try registry.loadVocabulary(bytes, null);
     @memset(bytes, 'x');
     std.testing.allocator.free(bytes);
 
-    const op = lr.registry.getOperation("each") orelse return error.MissingOperation;
+    const op = registry.registry.getOperation("each") orelse return error.MissingOperation;
     try std.testing.expectEqualStrings("host", op.category orelse "");
     try std.testing.expectEqualStrings("Iterate.", op.description);
     try std.testing.expectEqualStrings("item", op.signature.params[0].name);
     try std.testing.expectEqualStrings("done", op.signature.returns.literal);
-    try std.testing.expect(lr.registry.getOperation("each") != null);
+    try std.testing.expect(registry.registry.getOperation("each") != null);
 }
 
 test "collectMatching classifies a keyword-category op" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    var lr = try LishRegistry.init(a);
-    defer lr.deinit();
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
 
     var out: std.ArrayList(LishRegistry.Candidate) = .empty;
-    try lr.collectMatching("if", &out, a);
+    try registry.collectMatching("if", &out, memory);
 
     var found_if = false;
     for (out.items) |candidate| {

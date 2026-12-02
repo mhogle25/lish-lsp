@@ -87,8 +87,6 @@ const METHOD_NAMES = std.StaticStringMap(Method).initComptime(.{
     .{ "textDocument/rename", .rename },
 });
 
-// --- JSON-RPC messages ---
-
 /// A response. Its `result` is always written, even when null, as JSON-RPC requires.
 fn Response(comptime Result: type) type {
     return struct {
@@ -241,8 +239,6 @@ fn serverName(server: anytype) []const u8 {
     return @TypeOf(server.*).NAME;
 }
 
-// --- Lifecycle ---
-
 pub const Reject = struct { code: ErrorCode, message: []const u8 };
 
 /// LSP lifecycle gating (uninitialized -> initialized -> shutdown). An unknown method is null.
@@ -256,8 +252,6 @@ pub fn lifecycleReject(state: State, method: ?Method) ?Reject {
     }
     return null;
 }
-
-// --- JSON field helpers ---
 
 pub fn asObject(value: ?std.json.Value) ?std.json.ObjectMap {
     return switch (value orelse return null) {
@@ -349,7 +343,6 @@ pub fn documentCursor(documents: *DocumentStore, params: ?std.json.Value, arena:
     return .{ .uri = uri, .source = document.text, .table = table, .cursor = table.byteAt(position.line, position.character) };
 }
 
-/// Read the `position` object (`{line, character}`) from request params.
 pub fn positionOf(params: ?std.json.Value) ?diagnostics.Position {
     const position = objectField(asObject(params) orelse return null, "position") orelse return null;
     const line = u32Field(position, "line") orelse return null;
@@ -364,12 +357,7 @@ fn u32Field(object: std.json.ObjectMap, name: []const u8) ?u32 {
     };
 }
 
-// --- Workspace roots ---
-
-/// Record the workspace roots from `initialize` params as filesystem paths into
-/// `roots`. Precedence follows the spec: `workspaceFolders` (each folder's
-/// `uri`), then the deprecated `rootUri`, then the deprecated `rootPath`. URIs
-/// are decoded to paths; a non-`file://` URI is skipped.
+/// Precedence follows the spec: `workspaceFolders`, then `rootUri`, then `rootPath`; a non-`file://` URI is skipped.
 pub fn collectRoots(allocator: std.mem.Allocator, roots: *std.ArrayList([]const u8), params: ?std.json.Value) !void {
     const object = asObject(params) orelse return;
 
@@ -394,14 +382,7 @@ fn addRootFromUri(allocator: std.mem.Allocator, roots: *std.ArrayList([]const u8
     try roots.append(allocator, path);
 }
 
-// --- Host vocabulary loading ---
-
-/// Merge host ops into `registry` from two sources, in precedence order (the
-/// first to register a given name wins; builtins, registered earlier, always
-/// win): explicit `specs`, then per-project `lish.ops.json` at each root.
-/// Failures are logged to `log` and skipped; an absent auto-discovered file is
-/// normal and silent.
-/// Returns the total number of host ops merged across all sources.
+/// Explicit `specs` first, then each root's project file; the first to register a name wins, and builtins always win.
 pub fn loadVocabularies(
     name: []const u8,
     project_file: []const u8,
@@ -435,8 +416,7 @@ pub fn loadVocabularies(
     return total;
 }
 
-/// Read `path` and merge its ops, returning the count merged. Every failure is logged, except
-/// an auto-discovered (not `required`) file that is simply absent.
+/// Returns the count merged; every failure is logged except an auto-discovered file that is simply absent.
 pub fn mergeVocabularyFile(name: []const u8, io: std.Io, log: *std.Io.Writer, registry: *LishRegistry, scratch: std.mem.Allocator, path: []const u8, required: bool) std.mem.Allocator.Error!usize {
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, .limited(VOCABULARY_MAX_SIZE)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -529,8 +509,7 @@ fn jsonTokenEndingAt(scratch: std.mem.Allocator, source: []const u8, end: usize)
     return null;
 }
 
-/// Record `initializationOptions.vocabulary` (a string or array of strings) as
-/// host-vocabulary file specs in `specs`. Anything else is ignored.
+/// A string or an array of strings; anything else is ignored.
 pub fn collectVocabularySpecs(allocator: std.mem.Allocator, specs: *std.ArrayList([]const u8), params: ?std.json.Value) !void {
     const options = objectField(asObject(params) orelse return, "initializationOptions") orelse return;
     switch (options.get("vocabulary") orelse return) {
@@ -548,9 +527,7 @@ fn appendSpec(allocator: std.mem.Allocator, specs: *std.ArrayList([]const u8), s
     try specs.append(allocator, try allocator.dupe(u8, spec));
 }
 
-/// Resolve a vocabulary spec to an absolute path: returned as-is if already
-/// absolute, else joined onto the first workspace root. Null when relative and
-/// no root is known.
+/// As-is if absolute, else joined onto the first workspace root; null when relative with no root.
 pub fn resolveVocabularyPath(alloc: std.mem.Allocator, roots: []const []const u8, spec: []const u8) !?[]const u8 {
     if (std.Io.Dir.path.isAbsolute(spec)) return try alloc.dupe(u8, spec);
     if (roots.len == 0) return null;
@@ -559,7 +536,6 @@ pub fn resolveVocabularyPath(alloc: std.mem.Allocator, roots: []const []const u8
 
 const lsp = @import("lsp_types.zig");
 
-/// The body of one framed message, checked against its Content-Length.
 fn framedBody(written: []const u8) ![]const u8 {
     const header_end = std.mem.find(u8, written, "\r\n\r\n") orelse return error.TestNoHeader;
     const prefix = "Content-Length: ";
@@ -642,10 +618,10 @@ test "loadVocabularies returns OutOfMemory instead of skipping a vocabulary" {
 
 test "mergeVocabularyFile merges a file's ops or fails with OutOfMemory, never a silent zero" {
     const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "host.ops.json", .data = "[{\"name\":\"blast\",\"params\":[{\"name\":\"power\"}]}]" });
-    const path = try tmp.dir.realPathFileAlloc(io, "host.ops.json", std.testing.allocator);
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(io, .{ .sub_path = "host.ops.json", .data = "[{\"name\":\"blast\",\"params\":[{\"name\":\"power\"}]}]" });
+    const path = try temporary.dir.realPathFileAlloc(io, "host.ops.json", std.testing.allocator);
     defer std.testing.allocator.free(path);
     var log_buffer: [512]u8 = undefined;
 
@@ -670,10 +646,10 @@ test "mergeVocabularyFile merges a file's ops or fails with OutOfMemory, never a
 
 test "an auto-discovered vocabulary that is missing stays quiet; one that exists but can't be read is logged" {
     const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io, PROJECT_VOCABULARY_FILE);
-    const directory = try tmp.dir.realPathFileAlloc(io, PROJECT_VOCABULARY_FILE, std.testing.allocator);
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.createDirPath(io, PROJECT_VOCABULARY_FILE);
+    const directory = try temporary.dir.realPathFileAlloc(io, PROJECT_VOCABULARY_FILE, std.testing.allocator);
     defer std.testing.allocator.free(directory);
 
     var registry = try LishRegistry.init(std.testing.allocator);
@@ -693,8 +669,8 @@ test "an auto-discovered vocabulary that is missing stays quiet; one that exists
 
 test "a bad vocabulary is reported with its position and line, naming an unknown value or field" {
     const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
     var registry = try LishRegistry.init(std.testing.allocator);
     defer registry.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -723,8 +699,8 @@ test "a bad vocabulary is reported with its position and line, naming an unknown
         },
     };
     for (cases) |case| {
-        try tmp.dir.writeFile(io, .{ .sub_path = PROJECT_VOCABULARY_FILE, .data = case.contents });
-        const path = try tmp.dir.realPathFileAlloc(io, PROJECT_VOCABULARY_FILE, arena.allocator());
+        try temporary.dir.writeFile(io, .{ .sub_path = PROJECT_VOCABULARY_FILE, .data = case.contents });
+        const path = try temporary.dir.realPathFileAlloc(io, PROJECT_VOCABULARY_FILE, arena.allocator());
         var log_buffer: [1024]u8 = undefined;
         var log = std.Io.Writer.fixed(&log_buffer);
 

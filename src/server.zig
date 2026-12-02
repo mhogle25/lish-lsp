@@ -110,9 +110,6 @@ pub const Server = struct {
         server.vocabulary_specs.deinit(server.allocator);
     }
 
-    /// Build the vocabulary registry on first use and return it thereafter. Host
-    /// vocabulary files (`initializationOptions.vocabulary`) are merged in right
-    /// after the standard vocabulary, so host ops behave like builtins.
     fn ensureRegistry(server: *Server) std.mem.Allocator.Error!*LishRegistry {
         if (server.registry) |registry| return registry;
 
@@ -133,8 +130,6 @@ pub const Server = struct {
         return shared;
     }
 
-    /// Merge host vocabulary into `registry` (explicit specs + per-project
-    /// `lish.ops.json`). Generic loading lives in `server_core`.
     fn loadVocabularies(server: *Server, registry: *LishRegistry) std.mem.Allocator.Error!void {
         _ = try core.loadVocabularies(
             NAME,
@@ -148,8 +143,6 @@ pub const Server = struct {
         );
     }
 
-    /// The registry appropriate to `uri`: the config-ops-included one for a lish
-    /// config file, the standard one otherwise. Both are built lazily.
     fn registryFor(server: *Server, uri: []const u8) std.mem.Allocator.Error!*LishRegistry {
         if (!isConfigFile(uri)) return server.ensureRegistry();
         if (server.config_registry) |registry| return registry;
@@ -162,9 +155,6 @@ pub const Server = struct {
         return registry;
     }
 
-    /// Build the workspace macro index on first use, rebuilding it when a
-    /// `.lishmacro` document has changed since the last lookup. Open documents
-    /// win over their on-disk copies (see `WorkspaceIndex.build`).
     fn ensureIndex(server: *Server) std.mem.Allocator.Error!*WorkspaceIndex {
         const index = server.index orelse try server.createIndex();
         if (server.index_dirty) {
@@ -224,48 +214,42 @@ pub const Server = struct {
         try server.publishDiagnostics(changed.uri);
     }
 
-    /// Parse the document and emit a publishDiagnostics notification.
-    /// Always emits, even an empty diagnostic list, so the editor clears
-    /// stale errors from a previous parse.
     fn publishDiagnostics(server: *Server, uri: []const u8) !void {
-        const doc = server.documents.get(uri) orelse return;
+        // Sent even when empty, so the editor clears stale diagnostics.
+        const document = server.documents.get(uri) orelse return;
 
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
-        const a = arena.allocator();
+        const memory = arena.allocator();
 
         var diags: std.ArrayList(diagnostics_mod.Diagnostic) = .empty;
         switch (languageOf(uri)) {
             .expression => {
-                const root = try lish.parser.parse(a, doc.text);
-                try diagnostics_mod.collect(root, &diags, a);
+                const root = try lish.parser.parse(memory, document.text);
+                try diagnostics_mod.collect(root, &diags, memory);
             },
             .macro => {
-                const module = try lish.macro_parser.parseMacroModule(a, doc.text);
-                try diagnostics_mod.collectMacro(module, &diags, a);
+                const module = try lish.macro_parser.parseMacroModule(memory, document.text);
+                try diagnostics_mod.collectMacro(module, &diags, memory);
             },
         }
 
-        const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
+        const line_table = try diagnostics_mod.LineTable.build(document.text, memory);
 
-        // Build the notification body. We do this in a growable buffer because
-        // diagnostic count + message length are unbounded.
         try server.sendNotification("textDocument/publishDiagnostics", lsp.PublishDiagnosticsParams{
             .uri = uri,
-            .version = doc.version,
-            .diagnostics = try feature_encode.diagnostics(a, diags.items, line_table, "lish"),
+            .version = document.version,
+            .diagnostics = try feature_encode.diagnostics(memory, diags.items, line_table, "lish"),
         });
     }
 
     fn handleDidClose(server: *Server, params: ?std.json.Value) void {
-        const td = textDocumentOf(params) orelse return;
-        const uri = stringField(td, "uri") orelse return;
+        const text_document = textDocumentOf(params) orelse return;
+        const uri = stringField(text_document, "uri") orelse return;
         server.documents.close(uri);
         server.markIndexDirtyIfMacro(uri);
     }
 
-    /// A `.lishmacro` document opening, changing, or closing can alter the set of
-    /// known macros, so the index must rebuild before the next lookup.
     fn markIndexDirtyIfMacro(server: *Server, uri: []const u8) void {
         if (languageOf(uri) == .macro) server.index_dirty = true;
     }
@@ -299,40 +283,36 @@ pub const Server = struct {
         });
     }
 
-    /// Record the workspace roots from `initialize` params (generic; lives in
-    /// `server_core`).
     fn collectRoots(server: *Server, params: ?std.json.Value) !void {
         return core.collectRoots(server.allocator, &server.roots, params);
     }
 
-    /// Record `initializationOptions.vocabulary` (a string or array of strings)
-    /// as host-vocabulary file specs. Anything else is ignored.
     fn collectVocabularySpecs(server: *Server, params: ?std.json.Value) !void {
         return core.collectVocabularySpecs(server.allocator, &server.vocabulary_specs, params);
     }
 
     fn handleSemanticTokensFull(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
-        const td = textDocumentOf(params) orelse {
+        const text_document = textDocumentOf(params) orelse {
             try server.sendNull(id);
             return;
         };
-        const uri = stringField(td, "uri") orelse {
+        const uri = stringField(text_document, "uri") orelse {
             try server.sendNull(id);
             return;
         };
-        const doc = server.documents.get(uri) orelse {
+        const document = server.documents.get(uri) orelse {
             try server.sendNull(id);
             return;
         };
 
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
-        const a = arena.allocator();
+        const memory = arena.allocator();
 
         const registry = try server.registryFor(uri);
         const index = try server.ensureIndex();
-        const line_table = try diagnostics_mod.LineTable.build(doc.text, a);
-        const data = try semantic_tokens.encode(doc.text, line_table, registry, index, languageOf(uri), a);
+        const line_table = try diagnostics_mod.LineTable.build(document.text, memory);
+        const data = try semantic_tokens.encode(document.text, line_table, registry, index, languageOf(uri), memory);
 
         try server.sendResult(id, lsp.SemanticTokens{ .data = data });
     }
@@ -340,16 +320,16 @@ pub const Server = struct {
     fn handleHover(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
-        const a = arena.allocator();
+        const memory = arena.allocator();
 
-        const located = (try core.documentCursor(&server.documents, params, a)) orelse return server.sendNull(id);
+        const located = (try core.documentCursor(&server.documents, params, memory)) orelse return server.sendNull(id);
         if (located.cursor >= located.source.len) return server.sendNull(id);
 
         const registry = try server.registryFor(located.uri);
         const index = try server.ensureIndex();
         const result = (switch (languageOf(located.uri)) {
-            .expression => try hover_mod.hoverAt(located.source, located.cursor, registry, index, a),
-            .macro => try hover_mod.hoverAtMacro(located.source, located.cursor, registry, index, a),
+            .expression => try hover_mod.hoverAt(located.source, located.cursor, registry, index, memory),
+            .macro => try hover_mod.hoverAtMacro(located.source, located.cursor, registry, index, memory),
         }) orelse return server.sendNull(id);
 
         try server.sendResult(id, feature_encode.hover(result.markdown, located.table.position(result.start), located.table.position(result.end)));
@@ -358,32 +338,30 @@ pub const Server = struct {
     fn handleDefinition(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
-        const a = arena.allocator();
+        const memory = arena.allocator();
 
-        const located = (try core.documentCursor(&server.documents, params, a)) orelse return server.sendNull(id);
+        const located = (try core.documentCursor(&server.documents, params, memory)) orelse return server.sendNull(id);
         if (located.cursor >= located.source.len) return server.sendNull(id);
 
         const index = try server.ensureIndex();
         const location = (switch (languageOf(located.uri)) {
-            .expression => try definition_mod.defineExpression(located.source, located.cursor, index, a),
-            .macro => try definition_mod.defineMacro(located.source, located.cursor, located.uri, index, a),
+            .expression => try definition_mod.defineExpression(located.source, located.cursor, index, memory),
+            .macro => try definition_mod.defineMacro(located.source, located.cursor, located.uri, index, memory),
         }) orelse return server.sendNull(id);
 
         // The location's byte span is relative to its own document, which may be
         // a different file. Convert it with that document's line structure.
-        const target_text = (try server.targetText(location.uri, a)) orelse return server.sendNull(id);
-        const target_table = try diagnostics_mod.LineTable.build(target_text, a);
+        const target_text = (try server.targetText(location.uri, memory)) orelse return server.sendNull(id);
+        const target_table = try diagnostics_mod.LineTable.build(target_text, memory);
         const start = target_table.position(location.start);
         const end = target_table.position(location.end);
 
         try server.sendResult(id, lsp.Location{ .uri = location.uri, .range = .{ .start = start, .end = end } });
     }
 
-    /// The text of the document a definition lives in: the open buffer if we have
-    /// one (so unsaved edits resolve correctly), otherwise the file read from
-    /// disk. Returns null if the URI is unreadable.
     fn targetText(server: *Server, target_uri: []const u8, arena: std.mem.Allocator) !?[]const u8 {
-        if (server.documents.get(target_uri)) |doc| return doc.text;
+        // The open buffer wins over the file on disk, so unsaved edits resolve.
+        if (server.documents.get(target_uri)) |document| return document.text;
         const path = (try uri_mod.toPath(arena, target_uri)) orelse return null;
         return std.Io.Dir.cwd().readFileAlloc(server.io, path, arena, .limited(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
@@ -397,34 +375,34 @@ pub const Server = struct {
     fn handleCompletion(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
-        const a = arena.allocator();
+        const memory = arena.allocator();
 
-        const located = (try core.documentCursor(&server.documents, params, a)) orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
+        const located = (try core.documentCursor(&server.documents, params, memory)) orelse return server.sendResult(id, &[_]lsp.CompletionItem{});
         if (located.cursor > located.source.len) return server.sendResult(id, &[_]lsp.CompletionItem{});
 
         const registry = try server.registryFor(located.uri);
         const index = try server.ensureIndex();
-        const result = (try completion_mod.collect(located.source, located.cursor, registry, index, languageOf(located.uri), a)) orelse
+        const result = (try completion_mod.collect(located.source, located.cursor, registry, index, languageOf(located.uri), memory)) orelse
             return server.sendResult(id, &[_]lsp.CompletionItem{});
 
         // The replaced word runs from where it begins to the cursor; the same
         // edit range applies to every item.
-        try server.sendResult(id, try feature_encode.completionList(a, result.items, located.table.position(result.replace_start), located.table.position(located.cursor)));
+        try server.sendResult(id, try feature_encode.completionList(memory, result.items, located.table.position(result.replace_start), located.table.position(located.cursor)));
     }
 
     fn handleSignatureHelp(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
         var arena = std.heap.ArenaAllocator.init(server.documents.allocator);
         defer arena.deinit();
-        const a = arena.allocator();
+        const memory = arena.allocator();
 
-        const located = (try core.documentCursor(&server.documents, params, a)) orelse return server.sendNull(id);
+        const located = (try core.documentCursor(&server.documents, params, memory)) orelse return server.sendNull(id);
         if (located.cursor > located.source.len) return server.sendNull(id);
 
         const registry = try server.registryFor(located.uri);
-        const help = (try signature_help_mod.at(located.source, located.cursor, registry, languageOf(located.uri), a)) orelse
+        const help = (try signature_help_mod.at(located.source, located.cursor, registry, languageOf(located.uri), memory)) orelse
             return server.sendNull(id);
 
-        try server.sendResult(id, try feature_encode.signatureHelp(a, help));
+        try server.sendResult(id, try feature_encode.signatureHelp(memory, help));
     }
 
     fn sendResult(server: *Server, id: std.json.Value, result: anytype) !void {
@@ -444,14 +422,10 @@ pub const Server = struct {
     }
 };
 
-/// Pick the grammar a document follows from its URI: `.lishmacro` files are
-/// macro modules, everything else (notably `.lish`) is an expression document.
 fn languageOf(uri: []const u8) semantic_tokens.Language {
     return if (std.mem.endsWith(u8, uri, lish.MACRO_EXTENSION)) .macro else .expression;
 }
 
-/// Whether `uri` is a lish REPL config file (`.../lish/config.lish`), where the
-/// repl-config ops are in scope.
 fn isConfigFile(uri: []const u8) bool {
     return std.mem.endsWith(u8, uri, "/" ++ lish.repl.CONFIG_DIRECTORY_NAME ++ "/" ++ lish.repl.CONFIG_FILE_NAME);
 }
@@ -611,9 +585,9 @@ test "didOpen, didChange, didClose update the store" {
     ;
     try server.handle(open_msg, arena.allocator());
     {
-        const doc = server.documents.get("file:///a.lish") orelse return error.MissingDoc;
-        try std.testing.expectEqualStrings("(+ 1 2)", doc.text);
-        try std.testing.expectEqual(@as(i64, 1), doc.version);
+        const document = server.documents.get("file:///a.lish") orelse return error.MissingDoc;
+        try std.testing.expectEqualStrings("(+ 1 2)", document.text);
+        try std.testing.expectEqual(@as(i64, 1), document.version);
     }
 
     const change_msg =
@@ -621,9 +595,9 @@ test "didOpen, didChange, didClose update the store" {
     ;
     try server.handle(change_msg, arena.allocator());
     {
-        const doc = server.documents.get("file:///a.lish") orelse return error.MissingDoc;
-        try std.testing.expectEqualStrings("(+ 3 4)", doc.text);
-        try std.testing.expectEqual(@as(i64, 2), doc.version);
+        const document = server.documents.get("file:///a.lish") orelse return error.MissingDoc;
+        try std.testing.expectEqualStrings("(+ 3 4)", document.text);
+        try std.testing.expectEqual(@as(i64, 2), document.version);
     }
 
     const close_msg =
@@ -637,9 +611,9 @@ test "didOpen, didChange, didClose update the store" {
     const out = out_writer.buffered();
     var count: usize = 0;
     var search_at: usize = 0;
-    while (std.mem.findPos(u8, out, search_at, "publishDiagnostics")) |idx| {
+    while (std.mem.findPos(u8, out, search_at, "publishDiagnostics")) |index| {
         count += 1;
-        search_at = idx + 1;
+        search_at = index + 1;
     }
     try std.testing.expectEqual(@as(usize, 2), count);
 }
@@ -664,8 +638,8 @@ test "didChange takes last change for full sync" {
         \\{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///b.lish","version":3},"contentChanges":[{"text":"first"},{"text":"second"},{"text":"final"}]}}
     , arena.allocator());
 
-    const doc = server.documents.get("file:///b.lish") orelse return error.MissingDoc;
-    try std.testing.expectEqualStrings("final", doc.text);
+    const document = server.documents.get("file:///b.lish") orelse return error.MissingDoc;
+    try std.testing.expectEqualStrings("final", document.text);
 }
 
 test "didOpen on broken source emits a diagnostic" {
@@ -774,10 +748,10 @@ test "initialize advertises exactly the capabilities lish-lsp serves" {
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    try server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", a);
-    const result = try resultOf(a, out_writer.buffered());
+    try server.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}", memory);
+    const result = try resultOf(memory, out_writer.buffered());
     const capabilities = (result.object.get("capabilities") orelse return error.TestExpectedField).object;
 
     try std.testing.expectEqual(@as(usize, 7), capabilities.count());
@@ -875,7 +849,7 @@ test "initialize records a rootUri as a workspace root" {
 test "host vocabulary from initializationOptions is merged into the registry" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     var io_instance: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer io_instance.deinit();
@@ -883,9 +857,9 @@ test "host vocabulary from initializationOptions is merged into the registry" {
 
     // A host vocabulary file: one op carrying a binding param, so we also prove
     // the structured roles survive the JSON round-trip end to end.
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "vocab.json", .data =
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(io, .{ .sub_path = "vocab.json", .data =
         \\[ { "name": "eachthing", "category": "host", "description": "Host iter.",
         \\    "returns": "none",
         \\    "params": [ { "name": "x", "role": "binding", "arity": "single" },
@@ -896,7 +870,7 @@ test "host vocabulary from initializationOptions is merged into the registry" {
     // Root is the tmp dir (relative to cwd); the vocabulary path is relative to
     // that root, so resolveVocabularyPath joins them and the read works without
     // any absolute-path machinery.
-    const root = try std.Io.Dir.path.join(a, &.{ ".zig-cache", "tmp", tmp.sub_path[0..] });
+    const root = try std.Io.Dir.path.join(memory, &.{ ".zig-cache", "tmp", temporary.sub_path[0..] });
 
     var out_buf: [4096]u8 = undefined;
     var out_writer = std.Io.Writer.fixed(&out_buf);
@@ -906,12 +880,12 @@ test "host vocabulary from initializationOptions is merged into the registry" {
     server.io = io;
     defer server.deinit();
 
-    const msg = try std.mem.concat(a, u8, &.{
+    const message = try std.mem.concat(memory, u8, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootPath\":\"",
         root,
         "\",\"initializationOptions\":{\"vocabulary\":[\"vocab.json\"]}}}",
     });
-    try server.handle(msg, a);
+    try server.handle(message, memory);
     try std.testing.expectEqual(@as(usize, 1), server.vocabulary_specs.items.len);
 
     // ensureRegistry reads the file (via io) and merges the host op, which then
@@ -919,8 +893,8 @@ test "host vocabulary from initializationOptions is merged into the registry" {
     // role intact for scope-aware completion.
     const registry = try server.ensureRegistry();
     try std.testing.expectEqual(lish_registry.OperatorClass.function, registry.classifyOperator("eachthing"));
-    const sym = (try registry.lookup("eachthing")).?;
-    try std.testing.expectEqualStrings("eachthing x xs body -> $none", sym.signature);
+    const symbol = (try registry.lookup("eachthing")).?;
+    try std.testing.expectEqualStrings("eachthing x xs body -> $none", symbol.signature);
     const op = registry.registry.getOperation("eachthing").?;
     try std.testing.expectEqual(lish.Param.Role.binding, op.signature.params[0].role);
 }
@@ -928,20 +902,20 @@ test "host vocabulary from initializationOptions is merged into the registry" {
 test "per-project lish.ops.json is auto-discovered from the workspace root" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     var io_instance: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer io_instance.deinit();
     const io = io_instance.io();
 
     // Drop the conventionally-named file at the project root; no editor setting.
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "lish.ops.json", .data =
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(io, .{ .sub_path = "lish.ops.json", .data =
         \\[ { "name": "projop", "category": "host", "description": "A project op.",
         \\    "returns": "none", "params": [] } ]
     });
-    const root = try std.Io.Dir.path.join(a, &.{ ".zig-cache", "tmp", tmp.sub_path[0..] });
+    const root = try std.Io.Dir.path.join(memory, &.{ ".zig-cache", "tmp", temporary.sub_path[0..] });
 
     var out_buf: [4096]u8 = undefined;
     var out_writer = std.Io.Writer.fixed(&out_buf);
@@ -953,12 +927,12 @@ test "per-project lish.ops.json is auto-discovered from the workspace root" {
 
     // initialize with only a root (no `vocabulary` option) -> the server finds
     // lish.ops.json on its own.
-    const msg = try std.mem.concat(a, u8, &.{
+    const message = try std.mem.concat(memory, u8, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootPath\":\"",
         root,
         "\"}}",
     });
-    try server.handle(msg, a);
+    try server.handle(message, memory);
 
     const registry = try server.ensureRegistry();
     try std.testing.expectEqual(lish_registry.OperatorClass.function, registry.classifyOperator("projop"));
@@ -1578,10 +1552,10 @@ test "a write that fails stops the message flow instead of being logged" {
 
 test "targetText reads a file, returns OutOfMemory rather than nothing, and logs a file it can't read" {
     const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "combat.lishmacro", .data = "strike x | + :x 1 ;\n" });
-    const path = try tmp.dir.realPathFileAlloc(io, "combat.lishmacro", std.testing.allocator);
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(io, .{ .sub_path = "combat.lishmacro", .data = "strike x | + :x 1 ;\n" });
+    const path = try temporary.dir.realPathFileAlloc(io, "combat.lishmacro", std.testing.allocator);
     defer std.testing.allocator.free(path);
     const target_uri = try uri_mod.fromPath(std.testing.allocator, path);
     defer std.testing.allocator.free(target_uri);

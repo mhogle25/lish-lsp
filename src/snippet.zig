@@ -29,21 +29,21 @@ pub const Builder = struct {
     }
 };
 
-fn writePlaceholder(w: *std.Io.Writer, n: usize, param: []const u8) std.Io.Writer.Error!void {
-    try w.writeAll(" ${");
-    try w.print("{d}:", .{n});
-    try writeEscaped(w, param);
-    try w.writeByte('}');
+fn writePlaceholder(writer: *std.Io.Writer, number: usize, param: []const u8) std.Io.Writer.Error!void {
+    try writer.writeAll(" ${");
+    try writer.print("{d}:", .{number});
+    try writeEscaped(writer, param);
+    try writer.writeByte('}');
 }
 
-fn writeEscaped(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
-    for (text) |c| {
-        switch (c) {
+fn writeEscaped(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    for (text) |character| {
+        switch (character) {
             '$', '}', '\\' => {
-                try w.writeByte('\\');
-                try w.writeByte(c);
+                try writer.writeByte('\\');
+                try writer.writeByte(character);
             },
-            else => try w.writeByte(c),
+            else => try writer.writeByte(character),
         }
     }
 }

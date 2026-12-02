@@ -50,7 +50,7 @@ pub const RoleSpan = struct {
     end: u32,
 };
 
-/// Walk `root` and return its role-tagged spans, sorted by start offset.
+/// Role-tagged spans of `root`, sorted by start.
 pub fn collect(root: *const AstNode, allocator: Allocator) Allocator.Error![]RoleSpan {
     var spans: std.ArrayList(RoleSpan) = .empty;
     errdefer spans.deinit(allocator);
@@ -62,9 +62,7 @@ pub fn collect(root: *const AstNode, allocator: Allocator) Allocator.Error![]Rol
     return items;
 }
 
-/// Walk `root`, appending its role-tagged spans to an existing list (unsorted).
-/// Lets a caller (`macro_walk`) interleave expression bodies with other spans
-/// and sort the combined set once.
+/// Like `collect` but unsorted and appending, so a caller can merge several walks and sort once.
 pub fn appendInto(root: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
     try walkNode(root, spans, allocator);
 }
@@ -73,10 +71,8 @@ fn append(spans: *std.ArrayList(RoleSpan), allocator: Allocator, role: Role, nod
     try spans.append(allocator, .{ .role = role, .start = node.position.start, .end = node.position.end });
 }
 
-/// Emit a sigil span for the `[from, to)` gap (the `$`/`:` before an id). Skips
-/// an empty gap, which never happens for a well-formed sigil but guards against
-/// degenerate positions.
 fn emitSigil(spans: *std.ArrayList(RoleSpan), allocator: Allocator, from: u32, to: u32) Allocator.Error!void {
+    // A well-formed sigil never leaves an empty gap; this guards degenerate positions.
     if (to <= from) return;
     try spans.append(allocator, .{ .role = .sigil, .start = from, .end = to });
 }
@@ -105,21 +101,18 @@ fn walkNode(node: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Al
     }
 }
 
-/// The id of an expression. A leaf identifier is the operator; a nested
-/// expression (`$(...)`) is walked as its own subtree.
 fn walkCallable(id: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
     switch (id.body) {
-        .value_literal => |v| switch (v) {
+        .value_literal => |value| switch (value) {
             .string => try append(spans, allocator, .operator, id),
-            else => try emitLiteral(id, v, spans, allocator),
+            else => try emitLiteral(id, value, spans, allocator),
         },
         else => try walkNode(id, spans, allocator),
     }
 }
 
-/// A value literal as a value (argument). The `quote` field is the only thing
-/// separating a quoted string from a bare identifier once parsed.
 fn emitLiteral(node: *const AstNode, value: lish.Value, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
+    // Once parsed, `quote` is the only thing separating a quoted string from a bare identifier.
     if (node.quote != null) {
         // The position already covers the quotes.
         try spans.append(allocator, .{
@@ -136,22 +129,19 @@ fn emitLiteral(node: *const AstNode, value: lish.Value, spans: *std.ArrayList(Ro
     }
 }
 
-/// The term behind a `:`. A bare identifier is the scope reference; anything
-/// else (`:5`, `:(...)`) falls back to ordinary handling.
 fn walkScopeRef(inner: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
     switch (inner.body) {
-        .value_literal => |v| {
-            if (v == .string and inner.quote == null)
+        .value_literal => |value| {
+            if (value == .string and inner.quote == null)
                 try append(spans, allocator, .scope_ref, inner)
             else
-                try emitLiteral(inner, v, spans, allocator);
+                try emitLiteral(inner, value, spans, allocator);
         },
         else => try walkNode(inner, spans, allocator),
     }
 }
 
-/// The deepest node whose source span contains `byte`, or null if `byte` falls
-/// outside `root`. Skips synthetic sugar ids, which have no source text.
+/// The deepest node spanning `byte`, skipping synthetic sugar ids (they have no source text).
 pub fn nodeAt(root: *const AstNode, byte: u32) ?*const AstNode {
     if (byte < root.position.start or byte >= root.position.end) return null;
 
@@ -173,16 +163,7 @@ pub fn nodeAt(root: *const AstNode, byte: u32) ?*const AstNode {
     return root;
 }
 
-/// If `byte` falls on the bare identifier behind a `:` scope thunk, return that
-/// inner identifier node; otherwise null. This is what lets a caller tell a
-/// scope reference (`:x`) apart from a bare identifier used as a value, since
-/// `nodeAt` collapses both to the same identifier node.
-///
-/// Only a bare-identifier target qualifies, because that is the only key known
-/// statically. A computed key like `:(concat "a" b)` is valid syntax and is
-/// descended into normally (so the cursor can land on names inside it), but the
-/// `:` resolves its key at runtime, so there is nothing to point at from the
-/// thunk itself.
+/// The bare identifier behind a `:` at `byte`, so a scope reference (`:x`) can be told from a call name (`x`).
 pub fn scopeRefAt(root: *const AstNode, byte: u32) ?*const AstNode {
     if (byte < root.position.start or byte >= root.position.end) return null;
 
@@ -207,8 +188,7 @@ pub fn scopeRefAt(root: *const AstNode, byte: u32) ?*const AstNode {
     return null;
 }
 
-/// The name of a bare identifier (an unquoted string), the form a scope
-/// reference or callable name takes once parsed; null for any other node.
+/// The name of an unquoted identifier, the form a scope reference or call name takes; null for any other node.
 pub fn bareIdentifierName(node: *const AstNode) ?[]const u8 {
     if (node.quote != null) return null;
     const value = switch (node.body) {
@@ -233,10 +213,10 @@ fn collectRoles(source: []const u8, allocator: Allocator) ![]RoleSpan {
 test "operator, number, and identifier roles" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(+ 1 foo)" -> operator "+", number "1", identifier "foo".
-    const spans = try collectRoles("(+ 1 foo)", a);
+    const spans = try collectRoles("(+ 1 foo)", memory);
     try std.testing.expectEqual(@as(usize, 3), spans.len);
     try std.testing.expectEqual(Role.operator, spans[0].role);
     try std.testing.expectEqual(@as(u32, 1), spans[0].start);
@@ -248,9 +228,9 @@ test "operator, number, and identifier roles" {
 test "string literal distinguished from identifier by quote" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const spans = try collectRoles("(f \"hi\" bye)", a);
+    const spans = try collectRoles("(f \"hi\" bye)", memory);
     try std.testing.expectEqual(@as(usize, 3), spans.len);
     try std.testing.expectEqual(Role.operator, spans[0].role);
     try std.testing.expectEqual(Role.string, spans[1].role);
@@ -274,9 +254,9 @@ test "bareIdentifierName names an unquoted word and nothing else" {
 test "scope thunk emits a sigil then a scope_ref" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const spans = try collectRoles("(when :hp)", a);
+    const spans = try collectRoles("(when :hp)", memory);
     // operator "when", sigil ":", scope_ref "hp"
     try std.testing.expectEqual(@as(usize, 3), spans.len);
     try std.testing.expectEqual(Role.operator, spans[0].role);
@@ -290,10 +270,10 @@ test "scope thunk emits a sigil then a scope_ref" {
 test "list-literal sugar emits no operator for its synthetic id" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "[1 2]" is sugar for (list 1 2): the synthetic "list" id must not appear.
-    const spans = try collectRoles("[1 2]", a);
+    const spans = try collectRoles("[1 2]", memory);
     try std.testing.expectEqual(@as(usize, 2), spans.len);
     try std.testing.expectEqual(Role.number, spans[0].role);
     try std.testing.expectEqual(Role.number, spans[1].role);
@@ -302,9 +282,9 @@ test "list-literal sugar emits no operator for its synthetic id" {
 test "single-term call emits a sigil then an operator" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const spans = try collectRoles("$now", a);
+    const spans = try collectRoles("$now", memory);
     try std.testing.expectEqual(@as(usize, 2), spans.len);
     try std.testing.expectEqual(Role.sigil, spans[0].role);
     try std.testing.expectEqual(@as(u32, 0), spans[0].start);
@@ -316,9 +296,9 @@ test "single-term call emits a sigil then an operator" {
 test "nodeAt finds the operator id node" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const root = try parser.parse(a, "(foo bar)");
+    const root = try parser.parse(memory, "(foo bar)");
     const hit = nodeAt(root, 2) orelse return error.NoNode; // inside "foo"
     try std.testing.expect(hit.body == .value_literal);
     try std.testing.expectEqualStrings("foo", hit.body.value_literal.string);
@@ -327,9 +307,9 @@ test "nodeAt finds the operator id node" {
 test "nodeAt finds a nested argument" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const root = try parser.parse(a, "(foo bar)");
+    const root = try parser.parse(memory, "(foo bar)");
     const hit = nodeAt(root, 6) orelse return error.NoNode; // inside "bar"
     try std.testing.expect(hit.body == .value_literal);
     try std.testing.expectEqualStrings("bar", hit.body.value_literal.string);
@@ -338,19 +318,19 @@ test "nodeAt finds a nested argument" {
 test "nodeAt outside the tree returns null" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
-    const root = try parser.parse(a, "(foo)");
+    const root = try parser.parse(memory, "(foo)");
     try std.testing.expect(nodeAt(root, 99) == null);
 }
 
 test "scopeRefAt returns the bare identifier behind a colon" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(when :hp)": ":" at 6, "hp" at [7,9).
-    const root = try parser.parse(a, "(when :hp)");
+    const root = try parser.parse(memory, "(when :hp)");
     const hit = scopeRefAt(root, 7) orelse return error.NoScopeRef; // inside "hp"
     try std.testing.expect(hit.body == .value_literal);
     try std.testing.expectEqualStrings("hp", hit.body.value_literal.string);
@@ -359,20 +339,20 @@ test "scopeRefAt returns the bare identifier behind a colon" {
 test "scopeRefAt is null on a bare identifier with no colon" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // "(foo bar)": "bar" is a plain argument, not a scope reference.
-    const root = try parser.parse(a, "(foo bar)");
+    const root = try parser.parse(memory, "(foo bar)");
     try std.testing.expect(scopeRefAt(root, 6) == null);
 }
 
 test "scopeRefAt is null on a computed key but still descends into it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     // ":(f x)": the ":" key is computed; the "f"/"x" inside are not scope refs.
-    const root = try parser.parse(a, ":(f x)");
+    const root = try parser.parse(memory, ":(f x)");
     try std.testing.expect(scopeRefAt(root, 2) == null); // on "f"
     try std.testing.expect(scopeRefAt(root, 4) == null); // on "x"
 }

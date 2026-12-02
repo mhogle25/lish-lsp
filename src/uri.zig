@@ -12,16 +12,15 @@ const Allocator = std.mem.Allocator;
 
 const SCHEME = "file://";
 
-fn staysAsIs(c: u8) bool {
+fn staysAsIs(byte: u8) bool {
     // RFC 3986's unreserved set, plus `/` as the path separator.
-    return switch (c) {
+    return switch (byte) {
         'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~', '/' => true,
         else => false,
     };
 }
 
-/// Convert an absolute filesystem path to a `file://` URI, percent-encoding any
-/// byte outside the unreserved set.
+/// Every byte outside the unreserved set and `/` is percent-encoded.
 pub fn fromPath(allocator: Allocator, path: []const u8) Allocator.Error![]u8 {
     var uri: std.Io.Writer.Allocating = .init(allocator);
     errdefer uri.deinit();
@@ -30,9 +29,7 @@ pub fn fromPath(allocator: Allocator, path: []const u8) Allocator.Error![]u8 {
     return uri.toOwnedSlice() catch return error.OutOfMemory;
 }
 
-/// Convert a `file://` URI back to a filesystem path, decoding `%XX` escapes.
-/// Returns null if `uri` is not a `file://` URI. A malformed `%` escape is
-/// passed through literally rather than rejected.
+/// null for a non-`file://` URI; a malformed `%` escape is passed through as written.
 pub fn toPath(allocator: Allocator, uri: []const u8) Allocator.Error!?[]u8 {
     if (!std.mem.startsWith(u8, uri, SCHEME)) return null;
     const path = try allocator.dupe(u8, uri[SCHEME.len..]);

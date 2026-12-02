@@ -67,10 +67,7 @@ pub const WorkspaceIndex = struct {
         return self.map.get(name);
     }
 
-    /// Parse `source` as a macro module and record each macro it defines under
-    /// `doc_uri`. `scratch` holds the throwaway parse; kept strings are duped
-    /// into the index arena. First definition of a name wins (redefinition is
-    /// already a lish error).
+    /// `scratch` holds the throwaway parse and kept strings are duped into the index arena; the first definition of a name wins.
     pub fn indexSource(self: *WorkspaceIndex, scratch: Allocator, doc_uri: []const u8, source: []const u8) Allocator.Error!void {
         // WithComments so each macro's leading docstring populates `description`
         // (plain parseMacroModule leaves it empty; see docstringBefore).
@@ -79,11 +76,11 @@ pub const WorkspaceIndex = struct {
 
         for (module.macros) |node| {
             const macro = switch (node) {
-                .macro => |m| m,
+                .macro => |parsed| parsed,
                 .err => continue,
             };
             const id = switch (macro.id) {
-                .valid => |d| d,
+                .valid => |data| data,
                 .err => continue,
             };
 
@@ -101,15 +98,13 @@ pub const WorkspaceIndex = struct {
         }
     }
 
-    /// Index every open `.lishmacro` document in the store (from its live text).
-    /// The per-document parse is freed before moving to the next, so peak
-    /// transient memory is bounded by the largest single document.
+    /// Each document's parse is freed before the next, so peak memory is one document's parse.
     pub fn indexOpenDocs(self: *WorkspaceIndex, gpa: Allocator, store: *DocumentStore) Allocator.Error!void {
         var transient = std.heap.ArenaAllocator.init(gpa);
         defer transient.deinit();
 
-        var it = store.map.iterator();
-        while (it.next()) |entry| {
+        var iterator = store.map.iterator();
+        while (iterator.next()) |entry| {
             const doc_uri = entry.key_ptr.*;
             if (!std.mem.endsWith(u8, doc_uri, lish.MACRO_EXTENSION)) continue;
             try self.indexSource(transient.allocator(), doc_uri, entry.value_ptr.text);
@@ -117,11 +112,7 @@ pub const WorkspaceIndex = struct {
         }
     }
 
-    /// Rebuild from scratch: open documents first (so unsaved edits win), then
-    /// every `.lishmacro` on disk under `roots` that is not already open. `gpa`
-    /// is a general allocator; build owns a transient arena it resets per file,
-    /// so peak transient memory is one file's parse, not the whole workspace's.
-    /// Anything the scan skips (an unreadable file or folder, the depth or entry limit) is logged to `log` under `name`.
+    /// Open documents first, so unsaved edits win, then every `.lishmacro` on disk; whatever the scan skips is logged under `name`.
     pub fn build(self: *WorkspaceIndex, io: std.Io, gpa: Allocator, roots: []const []const u8, store: *DocumentStore, name: []const u8, log: *std.Io.Writer) Allocator.Error!void {
         self.clear();
 
@@ -133,8 +124,8 @@ pub const WorkspaceIndex = struct {
         var open_uris: std.StringHashMapUnmanaged(void) = .empty;
         defer open_uris.deinit(gpa);
 
-        var it = store.map.iterator();
-        while (it.next()) |entry| {
+        var iterator = store.map.iterator();
+        while (iterator.next()) |entry| {
             const doc_uri = entry.key_ptr.*;
             if (!std.mem.endsWith(u8, doc_uri, lish.MACRO_EXTENSION)) continue;
             try self.indexSource(transient.allocator(), doc_uri, entry.value_ptr.text);
@@ -148,11 +139,6 @@ pub const WorkspaceIndex = struct {
         };
     }
 
-    /// Walk one root for `.lishmacro` files, skipping files already indexed from
-    /// an open document. The walker uses `gpa` directly (its state must persist
-    /// across the walk); per-file work goes through a transient arena reset after
-    /// each file. Best-effort: a directory or file that fails is skipped rather
-    /// than aborting the scan.
     fn scanRoot(
         self: *WorkspaceIndex,
         io: std.Io,
@@ -162,12 +148,13 @@ pub const WorkspaceIndex = struct {
         name: []const u8,
         log: *std.Io.Writer,
     ) !void {
-        var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| {
+        // The walker keeps its state across the walk, so it uses `gpa`; each file's work uses the scratch arena.
+        var directory = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| {
             return core.logLine(log, "{s}: cannot scan '{s}': {s}\n", .{ name, root, @errorName(err) });
         };
-        defer dir.close(io);
+        defer directory.close(io);
 
-        var walker = try dir.walkSelectively(gpa);
+        var walker = try directory.walkSelectively(gpa);
         defer walker.deinit();
 
         var file_arena = std.heap.ArenaAllocator.init(gpa);
@@ -221,7 +208,6 @@ pub const WorkspaceIndex = struct {
     }
 };
 
-/// Skip hidden directories and the well-known dependency/build dirs.
 fn shouldSkipDir(basename: []const u8) bool {
     if (basename.len > 0 and basename[0] == '.') return true;
     for (SKIP_DIRS) |skip| {
@@ -230,23 +216,21 @@ fn shouldSkipDir(basename: []const u8) bool {
     return false;
 }
 
-/// Render a macro's call signature (`name p1 ~p2`) into `arena`.
 fn renderSignature(arena: Allocator, name: []const u8, macro: lish.macro_parser.AstMacro) Allocator.Error![]const u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    try buf.appendSlice(arena, name);
+    var buffer: std.ArrayList(u8) = .empty;
+    try buffer.appendSlice(arena, name);
     for (macro.parameters) |param_node| {
         const param = switch (param_node) {
             .valid => |param| param,
             .err => continue,
         };
-        try buf.append(arena, ' ');
-        if (param.param_type == .deferred) try buf.append(arena, lish.token.DEFERRED);
-        try buf.appendSlice(arena, param.id);
+        try buffer.append(arena, ' ');
+        if (param.param_type == .deferred) try buffer.append(arena, lish.token.DEFERRED);
+        try buffer.appendSlice(arena, param.id);
     }
-    return buf.toOwnedSlice(arena);
+    return buffer.toOwnedSlice(arena);
 }
 
-/// Render a macro's completion snippet (`name ${1:p1} ${2:p2}`) into `arena`.
 fn renderSnippet(arena: Allocator, name: []const u8, macro: lish.macro_parser.AstMacro) Allocator.Error![]const u8 {
     var builder = try snippet.Builder.init(arena, name);
     for (macro.parameters) |param_node| {
@@ -266,47 +250,47 @@ const testing = std.testing;
 test "indexSource records a macro's header position and signature" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
 
     // "double x | * :x 2 ;": "double" header id at bytes [0,6).
-    try index.indexSource(a, "file:///lib.lishmacro", "double x | * :x 2 ;");
+    try index.indexSource(memory, "file:///lib.lishmacro", "double x | * :x 2 ;");
 
-    const def = index.lookup("double") orelse return error.NotFound;
-    try testing.expectEqualStrings("file:///lib.lishmacro", def.uri);
-    try testing.expectEqual(@as(u32, 0), def.start);
-    try testing.expectEqual(@as(u32, 6), def.end);
-    try testing.expectEqualStrings("double x", def.signature);
+    const definition = index.lookup("double") orelse return error.NotFound;
+    try testing.expectEqualStrings("file:///lib.lishmacro", definition.uri);
+    try testing.expectEqual(@as(u32, 0), definition.start);
+    try testing.expectEqual(@as(u32, 6), definition.end);
+    try testing.expectEqualStrings("double x", definition.signature);
 }
 
 test "indexSource renders deferred params with a ~" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
 
-    try index.indexSource(a, "file:///m.lishmacro", "run ~body | if :body 1 ;");
-    const def = index.lookup("run") orelse return error.NotFound;
-    try testing.expectEqualStrings("run ~body", def.signature);
+    try index.indexSource(memory, "file:///m.lishmacro", "run ~body | if :body 1 ;");
+    const definition = index.lookup("run") orelse return error.NotFound;
+    try testing.expectEqualStrings("run ~body", definition.signature);
 }
 
 test "indexSource is first-wins on a duplicate name" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
 
-    try index.indexSource(a, "file:///first.lishmacro", "dup x | :x ;");
-    try index.indexSource(a, "file:///second.lishmacro", "dup y | :y ;");
+    try index.indexSource(memory, "file:///first.lishmacro", "dup x | :x ;");
+    try index.indexSource(memory, "file:///second.lishmacro", "dup y | :y ;");
 
-    const def = index.lookup("dup") orelse return error.NotFound;
-    try testing.expectEqualStrings("file:///first.lishmacro", def.uri);
+    const definition = index.lookup("dup") orelse return error.NotFound;
+    try testing.expectEqualStrings("file:///first.lishmacro", definition.uri);
 }
 
 test "lookup of an unknown name returns null" {
@@ -318,12 +302,12 @@ test "lookup of an unknown name returns null" {
 test "clear empties the index" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
 
-    try index.indexSource(a, "file:///m.lishmacro", "foo | 1 ;");
+    try index.indexSource(memory, "file:///m.lishmacro", "foo | 1 ;");
     try testing.expect(index.lookup("foo") != null);
     index.clear();
     try testing.expect(index.lookup("foo") == null);
@@ -332,7 +316,7 @@ test "clear empties the index" {
 test "indexOpenDocs indexes only .lishmacro documents from the store" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     var store = DocumentStore.init(testing.allocator);
     defer store.deinit();
@@ -341,7 +325,7 @@ test "indexOpenDocs indexes only .lishmacro documents from the store" {
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
-    try index.indexOpenDocs(a, &store);
+    try index.indexOpenDocs(memory, &store);
 
     try testing.expect(index.lookup("indoc") != null);
 }
@@ -349,17 +333,17 @@ test "indexOpenDocs indexes only .lishmacro documents from the store" {
 test "build scans .lishmacro files on disk" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     var io_instance: std.Io.Threaded = .init(testing.allocator, .{});
     defer io_instance.deinit();
     const io = io_instance.io();
 
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "lib.lishmacro", .data = "double x | * :x 2 ;" });
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(io, .{ .sub_path = "lib.lishmacro", .data = "double x | * :x 2 ;" });
 
-    const root = try std.Io.Dir.path.join(a, &.{ ".zig-cache", "tmp", tmp.sub_path[0..] });
+    const root = try std.Io.Dir.path.join(memory, &.{ ".zig-cache", "tmp", temporary.sub_path[0..] });
 
     var store = DocumentStore.init(testing.allocator);
     defer store.deinit();
@@ -368,28 +352,28 @@ test "build scans .lishmacro files on disk" {
     defer index.deinit();
     var test_log_buffer: [1024]u8 = undefined;
     var test_log = std.Io.Writer.fixed(&test_log_buffer);
-    try index.build(io, a, &.{root}, &store, "test", &test_log);
+    try index.build(io, memory, &.{root}, &store, "test", &test_log);
 
-    const def = index.lookup("double") orelse return error.NotFound;
-    try testing.expect(std.mem.endsWith(u8, def.uri, "lib.lishmacro"));
-    try testing.expectEqualStrings("double x", def.signature);
+    const definition = index.lookup("double") orelse return error.NotFound;
+    try testing.expect(std.mem.endsWith(u8, definition.uri, "lib.lishmacro"));
+    try testing.expectEqualStrings("double x", definition.signature);
 }
 
 test "build prefers an open document over its on-disk copy" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    const memory = arena.allocator();
 
     var io_instance: std.Io.Threaded = .init(testing.allocator, .{});
     defer io_instance.deinit();
     const io = io_instance.io();
 
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "lib.lishmacro", .data = "onlyondisk | 1 ;" });
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(io, .{ .sub_path = "lib.lishmacro", .data = "onlyondisk | 1 ;" });
 
-    const root = try std.Io.Dir.path.join(a, &.{ ".zig-cache", "tmp", tmp.sub_path[0..] });
-    const file_uri = try uri.fromPath(a, try std.Io.Dir.path.join(a, &.{ root, "lib.lishmacro" }));
+    const root = try std.Io.Dir.path.join(memory, &.{ ".zig-cache", "tmp", temporary.sub_path[0..] });
+    const file_uri = try uri.fromPath(memory, try std.Io.Dir.path.join(memory, &.{ root, "lib.lishmacro" }));
 
     var store = DocumentStore.init(testing.allocator);
     defer store.deinit();
@@ -400,7 +384,7 @@ test "build prefers an open document over its on-disk copy" {
     defer index.deinit();
     var test_log_buffer: [1024]u8 = undefined;
     var test_log = std.Io.Writer.fixed(&test_log_buffer);
-    try index.build(io, a, &.{root}, &store, "test", &test_log);
+    try index.build(io, memory, &.{root}, &store, "test", &test_log);
 
     try testing.expect(index.lookup("onlyopen") != null);
     try testing.expect(index.lookup("onlyondisk") == null);
@@ -408,12 +392,12 @@ test "build prefers an open document over its on-disk copy" {
 
 test "build never drops a macro file: it indexes it or fails with OutOfMemory" {
     const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var temporary = testing.tmpDir(.{});
+    defer temporary.cleanup();
     // Big enough that reading it needs fresh memory, not room left in the scan's arena.
     const filler: [70_000]u8 = @splat('x');
-    try tmp.dir.writeFile(io, .{ .sub_path = "combat.lishmacro", .data = "## " ++ filler ++ "\nstrike x | + :x 1 ;\n" });
-    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    try temporary.dir.writeFile(io, .{ .sub_path = "combat.lishmacro", .data = "## " ++ filler ++ "\nstrike x | + :x 1 ;\n" });
+    const root = try temporary.dir.realPathFileAlloc(io, ".", testing.allocator);
     defer testing.allocator.free(root);
     var store = DocumentStore.init(testing.allocator);
     defer store.deinit();
@@ -436,20 +420,20 @@ test "build never drops a macro file: it indexes it or fails with OutOfMemory" {
 
 test "the scan logs what it skips: a root it can't open, a file too big to read, folders past the depth limit" {
     const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var temporary = testing.tmpDir(.{});
+    defer temporary.cleanup();
     const oversized = try testing.allocator.alloc(u8, lish.MACRO_FILE_MAX_SIZE + 1);
     defer testing.allocator.free(oversized);
     @memset(oversized, ' ');
-    try tmp.dir.writeFile(io, .{ .sub_path = "huge.lishmacro", .data = oversized });
+    try temporary.dir.writeFile(io, .{ .sub_path = "huge.lishmacro", .data = oversized });
     var deep_path: std.ArrayList(u8) = .empty;
     defer deep_path.deinit(testing.allocator);
     for (0..MAX_DEPTH + 1) |_| try deep_path.appendSlice(testing.allocator, "d/");
-    try tmp.dir.createDirPath(io, deep_path.items);
+    try temporary.dir.createDirPath(io, deep_path.items);
     const deep_file = try std.mem.concat(testing.allocator, u8, &.{ deep_path.items, "deep.lishmacro" });
     defer testing.allocator.free(deep_file);
-    try tmp.dir.writeFile(io, .{ .sub_path = deep_file, .data = "deep x | :x ;\n" });
-    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    try temporary.dir.writeFile(io, .{ .sub_path = deep_file, .data = "deep x | :x ;\n" });
+    const root = try temporary.dir.realPathFileAlloc(io, ".", testing.allocator);
     defer testing.allocator.free(root);
 
     var store = DocumentStore.init(testing.allocator);
@@ -470,14 +454,14 @@ test "the scan logs what it skips: a root it can't open, a file too big to read,
 
 test "the scan logs where it stopped when a root holds more entries than the limit" {
     const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var temporary = testing.tmpDir(.{});
+    defer temporary.cleanup();
     var name_buffer: [32]u8 = undefined;
     for (0..MAX_ENTRIES_PER_ROOT + 1) |number| {
         const file_name = try std.fmt.bufPrint(&name_buffer, "f{d}", .{number});
-        try tmp.dir.writeFile(io, .{ .sub_path = file_name, .data = "" });
+        try temporary.dir.writeFile(io, .{ .sub_path = file_name, .data = "" });
     }
-    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    const root = try temporary.dir.realPathFileAlloc(io, ".", testing.allocator);
     defer testing.allocator.free(root);
 
     var store = DocumentStore.init(testing.allocator);
