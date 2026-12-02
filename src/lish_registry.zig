@@ -165,7 +165,6 @@ pub const LishRegistry = struct {
 
         var count: usize = 0;
         for (entries) |entry| {
-            if (entry.name.len == 0) continue;
             if (self.registry.getOperation(entry.name) != null) continue;
             if (self.registry.getMacro(entry.name) != null) continue;
 
@@ -431,6 +430,25 @@ test "loadVocabulary does not shadow a builtin" {
     try std.testing.expectEqual(@as(usize, 0), merged);
     const symbol = (try registry.lookup("map")).?;
     try std.testing.expect(!std.mem.eql(u8, symbol.description, "evil override"));
+}
+
+test "loadVocabulary loads every name, since a script can call any name by quoting it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    var registry = try LishRegistry.init(memory);
+    defer registry.deinit();
+
+    const merged = try registry.loadVocabulary(
+        \\[ { "name": "", "description": "empty", "returns": "any", "params": [] },
+        \\  { "name": "two words", "description": "spaced", "returns": "any", "params": [] } ]
+    , null);
+    try std.testing.expectEqual(@as(usize, 2), merged);
+    const empty = (try registry.lookup("")) orelse return error.MissingSymbol;
+    try std.testing.expectEqualStrings("empty", empty.description);
+    const spaced = (try registry.lookup("two words")) orelse return error.MissingSymbol;
+    try std.testing.expectEqualStrings("spaced", spaced.description);
 }
 
 test "loadVocabulary rejects malformed JSON" {
