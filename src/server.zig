@@ -366,7 +366,7 @@ pub const Server = struct {
         return std.Io.Dir.cwd().readFileAlloc(server.io, path, arena, lish.readLimit(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => {
-                core.logLine(server.log, "{s}: cannot read '{s}': {s}\n", .{ NAME, path, @errorName(err) });
+                core.logLine(server.log, "{s}: cannot read '{s}': {s}\n", .{ NAME, path, lish.diagnostics.readProblem(err, lish.MACRO_FILE_MAX_SIZE) });
                 return null;
             },
         };
@@ -1623,5 +1623,5 @@ test "targetText reads a file, returns OutOfMemory rather than nothing, and logs
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectEqual(@as(?[]const u8, null), try harness.server.targetText("file:///no/such/file.lishmacro", arena.allocator()));
-    try std.testing.expectEqualStrings("lish-lsp: cannot read '/no/such/file.lishmacro': FileNotFound\n", harness.log.buffered());
+    try std.testing.expectEqualStrings("lish-lsp: cannot read '/no/such/file.lishmacro': no such file\n", harness.log.buffered());
 }

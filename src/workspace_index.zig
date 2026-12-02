@@ -135,7 +135,7 @@ pub const WorkspaceIndex = struct {
 
         for (roots) |root| self.scanRoot(io, gpa, root, &open_uris, name, log) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => core.logLine(log, "{s}: stopped scanning '{s}': {s}\n", .{ name, root, @errorName(err) }),
+            else => core.logLine(log, "{s}: stopped scanning '{s}': {s}\n", .{ name, root, lish.diagnostics.fileProblem(err) }),
         };
     }
 
@@ -150,7 +150,7 @@ pub const WorkspaceIndex = struct {
     ) !void {
         // The walker keeps its state across the walk, so it uses `gpa`; each file's work uses the scratch arena.
         var directory = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch |err| {
-            return core.logLine(log, "{s}: cannot scan '{s}': {s}\n", .{ name, root, @errorName(err) });
+            return core.logLine(log, "{s}: cannot scan '{s}': {s}\n", .{ name, root, lish.diagnostics.fileProblem(err) });
         };
         defer directory.close(io);
 
@@ -180,7 +180,7 @@ pub const WorkspaceIndex = struct {
                     walker.enter(io, entry) catch |err| switch (err) {
                         error.OutOfMemory => return error.OutOfMemory,
                         else => {
-                            core.logLine(log, "{s}: cannot open '{s}/{s}': {s}\n", .{ name, root, entry.path, @errorName(err) });
+                            core.logLine(log, "{s}: cannot open '{s}/{s}': {s}\n", .{ name, root, entry.path, lish.diagnostics.fileProblem(err) });
                             continue;
                         },
                     };
@@ -196,7 +196,7 @@ pub const WorkspaceIndex = struct {
                     const source = entry.dir.readFileAlloc(io, entry.basename, scratch, lish.readLimit(lish.MACRO_FILE_MAX_SIZE)) catch |err| switch (err) {
                         error.OutOfMemory => return error.OutOfMemory,
                         else => {
-                            core.logLine(log, "{s}: cannot read '{s}': {s}\n", .{ name, full_path, @errorName(err) });
+                            core.logLine(log, "{s}: cannot read '{s}': {s}\n", .{ name, full_path, lish.diagnostics.readProblem(err, lish.MACRO_FILE_MAX_SIZE) });
                             continue;
                         },
                     };
@@ -445,8 +445,8 @@ test "the scan logs what it skips: a root it can't open, a file too big to read,
     try index.build(io, testing.allocator, &.{ "/no/such/root", root }, &store, "test", &log);
 
     const logged = log.buffered();
-    try testing.expect(std.mem.find(u8, logged, "test: cannot scan '/no/such/root': FileNotFound\n") != null);
-    try testing.expect(std.mem.find(u8, logged, "huge.lishmacro': StreamTooLong\n") != null);
+    try testing.expect(std.mem.find(u8, logged, "test: cannot scan '/no/such/root': no such file\n") != null);
+    try testing.expect(std.mem.find(u8, logged, "huge.lishmacro': larger than the 1 MB limit\n") != null);
     try testing.expect(std.mem.find(u8, logged, "test: 1 folders under '") != null);
     try testing.expect(std.mem.find(u8, logged, "are deeper than 16 levels and were not scanned\n") != null);
     try testing.expect(index.lookup("deep") == null);

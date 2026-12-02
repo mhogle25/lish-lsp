@@ -433,7 +433,7 @@ pub fn mergeVocabularyFile(name: []const u8, io: std.Io, log: *std.Io.Writer, re
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, scratch, lish.readLimit(VOCABULARY_MAX_SIZE)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            if (required or err != error.FileNotFound) logLine(log, "{s}: cannot read vocabulary '{s}': {s}\n", .{ name, path, @errorName(err) });
+            if (required or err != error.FileNotFound) logLine(log, "{s}: cannot read vocabulary '{s}': {s}\n", .{ name, path, lish.diagnostics.readProblem(err, VOCABULARY_MAX_SIZE) });
             return 0;
         },
     };
@@ -675,7 +675,7 @@ test "an auto-discovered vocabulary that is missing stays quiet; one that exists
     try std.testing.expectEqualStrings("", log.buffered());
 
     try std.testing.expectEqual(@as(usize, 0), try mergeVocabularyFile("test", io, &log, &registry, arena.allocator(), directory, false));
-    const expected = try std.fmt.allocPrint(arena.allocator(), "test: cannot read vocabulary '{s}': IsDir\n", .{directory});
+    const expected = try std.fmt.allocPrint(arena.allocator(), "test: cannot read vocabulary '{s}': is a directory\n", .{directory});
     try std.testing.expectEqualStrings(expected, log.buffered());
 }
 
@@ -703,7 +703,7 @@ test "a vocabulary of exactly its size limit is read, and one byte more is logge
     _ = try mergeVocabularyFile("test", io, &log, &registry, memory, try temporary.dir.realPathFileAlloc(io, "at.json", memory), true);
     try std.testing.expectEqualStrings("", log.buffered());
     _ = try mergeVocabularyFile("test", io, &log, &registry, memory, try temporary.dir.realPathFileAlloc(io, "over.json", memory), true);
-    try std.testing.expect(std.mem.endsWith(u8, log.buffered(), ": StreamTooLong\n"));
+    try std.testing.expect(std.mem.endsWith(u8, log.buffered(), ": larger than the 8 MB limit\n"));
 }
 
 test "a bad vocabulary is reported with its position and line, naming an unknown value or field" {
