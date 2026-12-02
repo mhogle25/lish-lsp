@@ -224,11 +224,23 @@ pub fn handleMessage(server: anytype, body: []const u8, arena: std.mem.Allocator
         return sendError(server.writer, server.allocator, request_id, .method_not_found, "method not supported");
     };
 
-    server.dispatch(known, id, message.get("params")) catch |err| {
+    const params = message.get("params");
+    try canonicalizeDocumentUri(params, arena);
+    server.dispatch(known, id, params) catch |err| {
         if (err == error.WriteFailed) return err;
         const request_id = id orelse return logLine(server.log, "{s}: {s} failed: {s}\n", .{ serverName(server), method_name, @errorName(err) });
         return sendError(server.writer, server.allocator, request_id, .internal_error, @errorName(err));
     };
+}
+
+/// Every handler then sees one spelling of a document's URI, the one the workspace index uses for files on disk.
+fn canonicalizeDocumentUri(params: ?std.json.Value, arena: std.mem.Allocator) std.mem.Allocator.Error!void {
+    const text_document = textDocumentOf(params) orelse return;
+    const field = text_document.getPtr("uri") orelse return;
+    switch (field.*) {
+        .string => |raw| field.* = .{ .string = try uri_mod.canonical(arena, raw) },
+        else => {},
+    }
 }
 
 fn isClientReply(message: std.json.ObjectMap) bool {

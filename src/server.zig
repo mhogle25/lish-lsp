@@ -973,6 +973,48 @@ test "definition jumps a macro call to its cross-file definition" {
     try std.testing.expect(std.mem.find(u8, out, "\"end\":{\"line\":0,\"character\":6}") != null);
 }
 
+test "an open document hides its file on disk from the index, however the editor spells its URI" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    var io_instance: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer io_instance.deinit();
+    const io = io_instance.io();
+
+    // On disk the library still defines `double`; the open buffer has renamed it to `triple`.
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.createDirPath(io, "a(b)");
+    try temporary.dir.writeFile(io, .{ .sub_path = "a(b)/lib.lishmacro", .data = "double x | * :x 2 ;" });
+    const root = try temporary.dir.realPathFileAlloc(io, ".", memory);
+
+    var out_buf: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buf);
+    var log_buf: [1024]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
+    server.io = io;
+    defer server.deinit();
+
+    try server.handle(try std.mem.concat(memory, u8, &.{ "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootPath\":\"", root, "\"}}" }), memory);
+    // Neovim leaves `(` and `)` as they are; lish-lsp's own spelling encodes them.
+    try server.handle(try std.mem.concat(memory, u8, &.{
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://",
+        root,
+        "/a(b)/lib.lishmacro\",\"languageId\":\"lish\",\"version\":1,\"text\":\"triple x | * :x 3 ;\"}}}",
+    }), memory);
+    try server.handle(
+        \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///main.lish","languageId":"lish","version":1,"text":"(double 5)"}}}
+    , memory);
+    out_writer = std.Io.Writer.fixed(&out_buf);
+
+    try server.handle(
+        \\{"jsonrpc":"2.0","id":9,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///main.lish"},"position":{"line":0,"character":1}}}
+    , memory);
+    try std.testing.expect(std.mem.find(u8, out_writer.buffered(), "\"id\":9,\"result\":null") != null);
+}
+
 test "definition jumps a scope ref to its head parameter in the same document" {
     var out_buf: [4096]u8 = undefined;
     var out_writer = std.Io.Writer.fixed(&out_buf);
