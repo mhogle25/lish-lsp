@@ -11,6 +11,9 @@ const Allocator = std.mem.Allocator;
 
 const AstNode = lish.ast.AstNode;
 
+/// Bytes `lineBreak` checks at once; a target without vectors gets them one at a time from the compiler.
+const BREAK_SEARCH_WIDTH = std.simd.suggestVectorLength(u8) orelse 16;
+
 pub const Severity = enum(u8) {
     err = 1,
     warning = 2,
@@ -97,7 +100,7 @@ pub const LineTable = struct {
 
         var line_start: usize = 0;
         while (true) {
-            const line_end = std.mem.findScalarPos(u8, source, line_start, '\n') orelse source.len;
+            const line_end = lineBreak(source, line_start);
             try starts.append(allocator, @intCast(line_start));
             try ascii_lines.append(allocator, isAsciiText(source[line_start..line_end]));
             if (line_end == source.len) break;
@@ -143,6 +146,28 @@ pub const LineTable = struct {
         return newline;
     }
 };
+
+/// Where the line starting at `start` ends: a `\n` (counting a `\r\n` as one break, at its `\n`), a lone `\r`, or the end of `source`.
+fn lineBreak(source: []const u8, start: usize) usize {
+    const Block = @Vector(BREAK_SEARCH_WIDTH, u8);
+    var index = start;
+    while (index + BREAK_SEARCH_WIDTH <= source.len) : (index += BREAK_SEARCH_WIDTH) {
+        const block: Block = source[index..][0..BREAK_SEARCH_WIDTH].*;
+        const newlines: @Vector(BREAK_SEARCH_WIDTH, u1) = @bitCast(block == @as(Block, @splat('\n')));
+        const carriage_returns: @Vector(BREAK_SEARCH_WIDTH, u1) = @bitCast(block == @as(Block, @splat('\r')));
+        const breaks: @Vector(BREAK_SEARCH_WIDTH, bool) = @bitCast(newlines | carriage_returns);
+        if (std.simd.firstTrue(breaks)) |offset| return crlfEnd(source, index + offset);
+    }
+    while (index < source.len) : (index += 1) {
+        if (source[index] == '\n' or source[index] == '\r') return crlfEnd(source, index);
+    }
+    return source.len;
+}
+
+fn crlfEnd(source: []const u8, break_at: usize) usize {
+    if (source[break_at] == '\r' and break_at + 1 < source.len and source[break_at + 1] == '\n') return break_at + 1;
+    return break_at;
+}
 
 pub const Position = struct {
     line: u32,
@@ -309,6 +334,43 @@ test "byteAt clamps a character past the line's end to the end, before a newline
     try std.testing.expectEqual(@as(u32, 7), table.byteAt(9, 0));
     try std.testing.expectEqual(@as(u32, 2), table.byteAt(0, std.math.maxInt(u32)));
     try std.testing.expectEqual(@as(u32, 9), table.byteAt(std.math.maxInt(u32), std.math.maxInt(u32)));
+}
+
+test "LineTable ends a line at a \\n, a \\r\\n or a lone \\r, as the LSP spec does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const table = try LineTable.build("a\nb\r\nc\rd\r\r\ne\r", arena.allocator());
+
+    try std.testing.expectEqualSlices(u32, &.{ 0, 2, 5, 7, 9, 11, 13 }, table.line_starts);
+    try std.testing.expectEqual(Position{ .line = 3, .character = 0 }, table.position(7));
+    try std.testing.expectEqual(Position{ .line = 5, .character = 1 }, table.position(12));
+    try std.testing.expectEqual(@as(u32, 6), table.byteAt(2, 9));
+    try std.testing.expectEqual(@as(u32, 3), table.byteAt(1, 9));
+    try std.testing.expectEqual(@as(u32, 9), table.byteAt(4, 9));
+    try std.testing.expectEqual(@as(u32, 13), table.byteAt(6, 0));
+}
+
+test "LineTable finds a lone \\r past the first block of a long line, and a \\r\\n split across blocks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const memory = arena.allocator();
+
+    for ([_]usize{ 1, 15, 16, 31, 32, 63, 64, 100 }) |length| {
+        const lone = try std.mem.concat(memory, u8, &.{ try filled(memory, length), "\rnext" });
+        const lone_table = try LineTable.build(lone, memory);
+        try std.testing.expectEqualSlices(u32, &.{ 0, @intCast(length + 1) }, lone_table.line_starts);
+
+        const pair = try std.mem.concat(memory, u8, &.{ try filled(memory, length), "\r\nnext" });
+        const pair_table = try LineTable.build(pair, memory);
+        try std.testing.expectEqualSlices(u32, &.{ 0, @intCast(length + 2) }, pair_table.line_starts);
+        try std.testing.expectEqual(@as(u32, @intCast(length)), pair_table.byteAt(0, std.math.maxInt(u32)));
+    }
+}
+
+fn filled(allocator: Allocator, length: usize) Allocator.Error![]u8 {
+    const text = try allocator.alloc(u8, length);
+    @memset(text, 'x');
+    return text;
 }
 
 test "position and byteAt count UTF-16 units: an accented letter and a CJK character are one, an emoji is two" {
