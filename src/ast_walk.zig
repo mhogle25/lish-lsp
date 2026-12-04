@@ -79,23 +79,23 @@ fn emitSigil(spans: *std.ArrayList(RoleSpan), allocator: Allocator, from: u32, t
 
 fn walkNode(node: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
     switch (node.body) {
-        .expression => |expr| {
+        .expression => |expression| {
             // `[...]` and `{...}` get a synthetic id ("list"/"proc") with no
             // source text: skip the callable entirely, just walk the elements.
-            const synthetic = expr.meta.meta_type == .list_literal or expr.meta.meta_type == .block_literal;
+            const synthetic = expression.meta.meta_type == .list_literal or expression.meta.meta_type == .block_literal;
             if (!synthetic) {
                 // A single-term call (`$id`) carries a leading `$` between the
                 // expression start and its id.
-                if (expr.meta.meta_type == .single_term)
-                    try emitSigil(spans, allocator, node.position.start, expr.id.position.start);
-                try walkCallable(expr.id, spans, allocator);
+                if (expression.meta.meta_type == .single_term)
+                    try emitSigil(spans, allocator, node.position.start, expression.id.position.start);
+                try walkCallable(expression.id, spans, allocator);
             }
-            for (expr.args) |arg| try walkNode(arg, spans, allocator);
+            for (expression.args) |arg| try walkNode(arg, spans, allocator);
         },
         .value_literal => |value| try emitLiteral(node, value, spans, allocator),
         .scope_thunk => |inner| {
             try emitSigil(spans, allocator, node.position.start, inner.position.start);
-            try walkScopeRef(inner, spans, allocator);
+            try walkScopeReference(inner, spans, allocator);
         },
         .err => {},
     }
@@ -129,7 +129,7 @@ fn emitLiteral(node: *const AstNode, value: lish.Value, spans: *std.ArrayList(Ro
     }
 }
 
-fn walkScopeRef(inner: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
+fn walkScopeReference(inner: *const AstNode, spans: *std.ArrayList(RoleSpan), allocator: Allocator) Allocator.Error!void {
     switch (inner.body) {
         .value_literal => |value| {
             if (value == .string and inner.quote == null)
@@ -142,24 +142,24 @@ fn walkScopeRef(inner: *const AstNode, spans: *std.ArrayList(RoleSpan), allocato
 }
 
 /// The bare identifier behind a `:` at `byte`, so a scope reference (`:x`) can be told from a call name (`x`).
-pub fn scopeRefAt(root: *const AstNode, byte: u32) ?*const AstNode {
+pub fn scopeReferenceAt(root: *const AstNode, byte: u32) ?*const AstNode {
     if (byte < root.position.start or byte >= root.position.end) return null;
 
     switch (root.body) {
-        .expression => |expr| {
-            const synthetic = expr.meta.meta_type == .list_literal or expr.meta.meta_type == .block_literal;
+        .expression => |expression| {
+            const synthetic = expression.meta.meta_type == .list_literal or expression.meta.meta_type == .block_literal;
             if (!synthetic) {
-                if (scopeRefAt(expr.id, byte)) |hit| return hit;
+                if (scopeReferenceAt(expression.id, byte)) |hit| return hit;
             }
-            for (expr.args) |arg| {
-                if (scopeRefAt(arg, byte)) |hit| return hit;
+            for (expression.args) |arg| {
+                if (scopeReferenceAt(arg, byte)) |hit| return hit;
             }
         },
         .scope_thunk => |inner| {
             if (byte >= inner.position.start and byte < inner.position.end and
                 bareIdentifierName(inner) != null)
                 return inner;
-            if (scopeRefAt(inner, byte)) |hit| return hit;
+            if (scopeReferenceAt(inner, byte)) |hit| return hit;
         },
         else => {},
     }
@@ -199,12 +199,12 @@ fn nameWithin(node: *const AstNode, byte: u32, is_head: bool) ?NamedNode {
     if (byte < node.position.start or byte >= node.position.end) return null;
 
     switch (node.body) {
-        .expression => |expr| {
-            const synthetic = expr.meta.meta_type == .list_literal or expr.meta.meta_type == .block_literal;
+        .expression => |expression| {
+            const synthetic = expression.meta.meta_type == .list_literal or expression.meta.meta_type == .block_literal;
             if (!synthetic) {
-                if (nameWithin(expr.id, byte, true)) |hit| return hit;
+                if (nameWithin(expression.id, byte, true)) |hit| return hit;
             }
-            for (expr.args) |arg| {
+            for (expression.args) |arg| {
                 if (nameWithin(arg, byte, false)) |hit| return hit;
             }
             return null;
@@ -351,35 +351,35 @@ test "nameAt outside the tree, or on a bracket, returns null" {
     try std.testing.expect(nameAt(root, 0) == null);
 }
 
-test "scopeRefAt returns the bare identifier behind a colon" {
+test "scopeReferenceAt returns the bare identifier behind a colon" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const memory = arena.allocator();
 
     // "(when :hp)": ":" at 6, "hp" at [7,9).
     const root = try parser.parse(memory, "(when :hp)");
-    const hit = scopeRefAt(root, 7) orelse return error.NoScopeRef; // inside "hp"
+    const hit = scopeReferenceAt(root, 7) orelse return error.NoScopeRef; // inside "hp"
     try std.testing.expect(hit.body == .value_literal);
     try std.testing.expectEqualStrings("hp", hit.body.value_literal.string);
 }
 
-test "scopeRefAt is null on a bare identifier with no colon" {
+test "scopeReferenceAt is null on a bare identifier with no colon" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const memory = arena.allocator();
 
     // "(foo bar)": "bar" is a plain argument, not a scope reference.
     const root = try parser.parse(memory, "(foo bar)");
-    try std.testing.expect(scopeRefAt(root, 6) == null);
+    try std.testing.expect(scopeReferenceAt(root, 6) == null);
 }
 
-test "scopeRefAt is null on a computed key but still descends into it" {
+test "scopeReferenceAt is null on a computed key but still descends into it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const memory = arena.allocator();
 
     // ":(f x)": the ":" key is computed; the "f"/"x" inside are not scope refs.
     const root = try parser.parse(memory, ":(f x)");
-    try std.testing.expect(scopeRefAt(root, 2) == null); // on "f"
-    try std.testing.expect(scopeRefAt(root, 4) == null); // on "x"
+    try std.testing.expect(scopeReferenceAt(root, 2) == null); // on "f"
+    try std.testing.expect(scopeReferenceAt(root, 4) == null); // on "x"
 }

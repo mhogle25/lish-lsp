@@ -162,14 +162,14 @@ fn scopeCompletion(
 
 fn wordStart(source: []const u8, cursor: u32) u32 {
     var start = cursor;
-    while (start > 0 and isIdentByte(source[start - 1])) start -= 1;
+    while (start > 0 and isIdentifierByte(source[start - 1])) start -= 1;
     return start;
 }
 
-fn isIdentByte(character: u8) bool {
+fn isIdentifierByte(character: u8) bool {
     if (character <= ' ') return false; // space and all control bytes
     if (character == token.COMMENT) return false;
-    return !token.isReservedChar(character);
+    return !token.isReservedCharacter(character);
 }
 
 fn inStringOrComment(source: []const u8, cursor: u32) bool {

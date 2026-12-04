@@ -26,9 +26,9 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub fn readMessage(reader: *std.Io.Reader, allocator: std.mem.Allocator) Error![]u8 {
     var content_length: ?usize = null;
 
-    var header_buf: [256]u8 = undefined;
+    var header_buffer: [256]u8 = undefined;
     while (true) {
-        const line = readLine(reader, &header_buf) catch |err| switch (err) {
+        const line = readLine(reader, &header_buffer) catch |err| switch (err) {
             error.EndOfStream => return error.EndOfStream,
             error.StreamTooLong => return error.MalformedHeader,
             else => |other| return other,
@@ -87,8 +87,8 @@ fn readLine(reader: *std.Io.Reader, buffer: []u8) (Error || error{StreamTooLong}
 }
 
 test "writeMessage frames body with Content-Length" {
-    var out_buf: [256]u8 = undefined;
-    var writer = std.Io.Writer.fixed(&out_buf);
+    var out_buffer: [256]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&out_buffer);
     try writeMessage(&writer, std.testing.allocator, .{ .hello = "world" });
     try std.testing.expectEqualStrings(
         "Content-Length: 17\r\n\r\n{\"hello\":\"world\"}",

@@ -101,7 +101,7 @@ fn identifierHover(named: ast_walk.NamedNode, registry: *LishRegistry, index: ?*
     return null;
 }
 
-fn renderIndexMacro(definition: workspace_index.MacroDef, allocator: Allocator) Allocator.Error![]const u8 {
+fn renderIndexMacro(definition: workspace_index.MacroDefinition, allocator: Allocator) Allocator.Error![]const u8 {
     var buffer: std.ArrayList(u8) = .empty;
     errdefer buffer.deinit(allocator);
 

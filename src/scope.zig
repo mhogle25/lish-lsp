@@ -51,17 +51,17 @@ fn walk(
     if (cursor < node.position.start or cursor > node.position.end) return;
 
     switch (node.body) {
-        .expression => |expr| {
-            const cursor_arg = argIndexAt(expr.args, cursor);
-            if (ast_walk.callName(expr.id)) |name| {
+        .expression => |expression| {
+            const cursor_arg = argIndexAt(expression.args, cursor);
+            if (ast_walk.callName(expression.id)) |name| {
                 if (registry.registry.getOperation(name)) |op| {
-                    try collectBindings(op.signature, expr.args, cursor_arg, names, allocator);
+                    try collectBindings(op.signature, expression.args, cursor_arg, names, allocator);
                 }
             }
             if (cursor_arg) |i| {
-                try walk(expr.args[i], cursor, registry, names, allocator);
+                try walk(expression.args[i], cursor, registry, names, allocator);
             } else {
-                try walk(expr.id, cursor, registry, names, allocator);
+                try walk(expression.id, cursor, registry, names, allocator);
             }
         },
         .scope_thunk => |inner| try walk(inner, cursor, registry, names, allocator),

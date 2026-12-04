@@ -78,7 +78,7 @@ pub const Server = struct {
     /// JSON file, absolute or relative to the first workspace root. Merged into
     /// the standard registry on first use. Each string and the list are owned by
     /// `allocator`.
-    vocabulary_specs: std.ArrayList([]const u8) = .empty,
+    vocabulary_specifications: std.ArrayList([]const u8) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, writer: *std.Io.Writer, log: *std.Io.Writer) Server {
         return .{
@@ -106,8 +106,8 @@ pub const Server = struct {
         }
         for (server.roots.items) |root| server.allocator.free(root);
         server.roots.deinit(server.allocator);
-        for (server.vocabulary_specs.items) |spec| server.allocator.free(spec);
-        server.vocabulary_specs.deinit(server.allocator);
+        for (server.vocabulary_specifications.items) |specification| server.allocator.free(specification);
+        server.vocabulary_specifications.deinit(server.allocator);
     }
 
     fn ensureRegistry(server: *Server) std.mem.Allocator.Error!*LishRegistry {
@@ -138,7 +138,7 @@ pub const Server = struct {
             server.log,
             server.allocator,
             registry,
-            server.vocabulary_specs.items,
+            server.vocabulary_specifications.items,
             server.roots.items,
         );
     }
@@ -222,15 +222,15 @@ pub const Server = struct {
         defer arena.deinit();
         const memory = arena.allocator();
 
-        var diags: std.ArrayList(diagnostics_mod.Diagnostic) = .empty;
+        var diagnostics: std.ArrayList(diagnostics_mod.Diagnostic) = .empty;
         switch (languageOf(uri)) {
             .expression => {
                 const root = try lish.parser.parse(memory, document.text);
-                try diagnostics_mod.collect(root, &diags, memory);
+                try diagnostics_mod.collect(root, &diagnostics, memory);
             },
             .macro => {
                 const module = try lish.macro_parser.parseMacroModule(memory, document.text);
-                try diagnostics_mod.collectMacro(module, &diags, memory);
+                try diagnostics_mod.collectMacro(module, &diagnostics, memory);
             },
         }
 
@@ -239,7 +239,7 @@ pub const Server = struct {
         try server.sendNotification("textDocument/publishDiagnostics", lsp.PublishDiagnosticsParams{
             .uri = uri,
             .version = document.version,
-            .diagnostics = try feature_encode.diagnostics(memory, diags.items, line_table, "lish"),
+            .diagnostics = try feature_encode.diagnostics(memory, diagnostics.items, line_table, "lish"),
         });
     }
 
@@ -256,7 +256,7 @@ pub const Server = struct {
 
     fn handleInitialize(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
         try server.collectRoots(params);
-        try server.collectVocabularySpecs(params);
+        try server.collectVocabularySpecifications(params);
         server.state = .initialized;
 
         try server.sendResult(id, lsp.InitializeResult{
@@ -287,8 +287,8 @@ pub const Server = struct {
         return core.collectRoots(server.allocator, &server.roots, params);
     }
 
-    fn collectVocabularySpecs(server: *Server, params: ?std.json.Value) !void {
-        return core.collectVocabularySpecs(server.allocator, &server.vocabulary_specs, params);
+    fn collectVocabularySpecifications(server: *Server, params: ?std.json.Value) !void {
+        return core.collectVocabularySpecifications(server.allocator, &server.vocabulary_specifications, params);
     }
 
     fn handleSemanticTokensFull(server: *Server, id: std.json.Value, params: ?std.json.Value) !void {
@@ -441,10 +441,10 @@ test "only a config.lish inside a lish config directory is the REPL config" {
 }
 
 test "initialize transitions state and emits capabilities" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
 
@@ -462,10 +462,10 @@ test "initialize transitions state and emits capabilities" {
 }
 
 test "shutdown then exit sets clean exit" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -482,10 +482,10 @@ test "shutdown then exit sets clean exit" {
 }
 
 test "exit without shutdown is unclean" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -499,10 +499,10 @@ test "exit without shutdown is unclean" {
 }
 
 test "request before initialize returns server_not_initialized" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
 
@@ -517,10 +517,10 @@ test "request before initialize returns server_not_initialized" {
 }
 
 test "unknown method after initialize returns method_not_found" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -536,10 +536,10 @@ test "unknown method after initialize returns method_not_found" {
 }
 
 test "string ids are echoed back" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
 
@@ -553,10 +553,10 @@ test "string ids are echoed back" {
 }
 
 test "notifications without id produce no response" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -569,10 +569,10 @@ test "notifications without id produce no response" {
 }
 
 test "didOpen, didChange, didClose update the store" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -580,30 +580,30 @@ test "didOpen, didChange, didClose update the store" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    const open_msg =
+    const open_message =
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.lish","languageId":"lish","version":1,"text":"(+ 1 2)"}}}
     ;
-    try server.handle(open_msg, arena.allocator());
+    try server.handle(open_message, arena.allocator());
     {
         const document = server.documents.get("file:///a.lish") orelse return error.MissingDoc;
         try std.testing.expectEqualStrings("(+ 1 2)", document.text);
         try std.testing.expectEqual(@as(i64, 1), document.version);
     }
 
-    const change_msg =
+    const change_message =
         \\{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///a.lish","version":2},"contentChanges":[{"text":"(+ 3 4)"}]}}
     ;
-    try server.handle(change_msg, arena.allocator());
+    try server.handle(change_message, arena.allocator());
     {
         const document = server.documents.get("file:///a.lish") orelse return error.MissingDoc;
         try std.testing.expectEqualStrings("(+ 3 4)", document.text);
         try std.testing.expectEqual(@as(i64, 2), document.version);
     }
 
-    const close_msg =
+    const close_message =
         \\{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///a.lish"}}}
     ;
-    try server.handle(close_msg, arena.allocator());
+    try server.handle(close_message, arena.allocator());
     try std.testing.expect(server.documents.get("file:///a.lish") == null);
 
     // didOpen and didChange both publish diagnostics; didClose does not.
@@ -619,10 +619,10 @@ test "didOpen, didChange, didClose update the store" {
 }
 
 test "didChange takes last change for full sync" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -643,10 +643,10 @@ test "didChange takes last change for full sync" {
 }
 
 test "didOpen on broken source emits a diagnostic" {
-    var out_buf: [16 * 1024]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [16 * 1024]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -668,10 +668,10 @@ test "didOpen on broken source emits a diagnostic" {
 }
 
 test "didOpen on valid source emits empty diagnostics" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -689,10 +689,10 @@ test "didOpen on valid source emits empty diagnostics" {
 }
 
 test "semanticTokens/full returns encoded data" {
-    var out_buf: [16 * 1024]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [16 * 1024]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -718,10 +718,10 @@ test "semanticTokens/full returns encoded data" {
 }
 
 test "semanticTokens/full on unknown document returns null" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -739,10 +739,10 @@ test "semanticTokens/full on unknown document returns null" {
 }
 
 test "initialize advertises exactly the capabilities lish-lsp serves" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
 
@@ -774,10 +774,10 @@ test "initialize advertises exactly the capabilities lish-lsp serves" {
 }
 
 test "a document opened without a version publishes diagnostics without one" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -794,10 +794,10 @@ test "a document opened without a version publishes diagnostics without one" {
 }
 
 test "initialize advertises semanticTokensProvider" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
 
@@ -812,10 +812,10 @@ test "initialize advertises semanticTokensProvider" {
 }
 
 test "initialize advertises definitionProvider" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
 
@@ -828,10 +828,10 @@ test "initialize advertises definitionProvider" {
 }
 
 test "initialize records a rootUri as a workspace root" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
 
@@ -872,10 +872,10 @@ test "host vocabulary from initializationOptions is merged into the registry" {
     // any absolute-path machinery.
     const root = try std.Io.Dir.path.join(memory, &.{ ".zig-cache", "tmp", temporary.sub_path[0..] });
 
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [512]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [512]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     server.io = io;
     defer server.deinit();
@@ -886,7 +886,7 @@ test "host vocabulary from initializationOptions is merged into the registry" {
         "\",\"initializationOptions\":{\"vocabulary\":[\"vocab.json\"]}}}",
     });
     try server.handle(message, memory);
-    try std.testing.expectEqual(@as(usize, 1), server.vocabulary_specs.items.len);
+    try std.testing.expectEqual(@as(usize, 1), server.vocabulary_specifications.items.len);
 
     // ensureRegistry reads the file (via io) and merges the host op, which then
     // behaves exactly like a builtin: classified, hoverable, with its binding
@@ -917,10 +917,10 @@ test "per-project lish.ops.json is auto-discovered from the workspace root" {
     });
     const root = try std.Io.Dir.path.join(memory, &.{ ".zig-cache", "tmp", temporary.sub_path[0..] });
 
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [1024]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [1024]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     server.io = io;
     defer server.deinit();
@@ -939,10 +939,10 @@ test "per-project lish.ops.json is auto-discovered from the workspace root" {
 }
 
 test "definition jumps a macro call to its cross-file definition" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -958,7 +958,7 @@ test "definition jumps a macro call to its cross-file definition" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///main.lish","languageId":"lish","version":1,"text":"(double 5)"}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf); // drop the diagnostics noise
+    out_writer = std.Io.Writer.fixed(&out_buffer); // drop the diagnostics noise
 
     // Cursor on "double" (line 0, char 1) in main.lish.
     try server.handle(
@@ -989,10 +989,10 @@ test "an open document hides its file on disk from the index, however the editor
     try temporary.dir.writeFile(io, .{ .sub_path = "a(b)/lib.lishmacro", .data = "double x | * :x 2 ;" });
     const root = try temporary.dir.realPathFileAlloc(io, ".", memory);
 
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [1024]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [1024]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     server.io = io;
     defer server.deinit();
@@ -1007,7 +1007,7 @@ test "an open document hides its file on disk from the index, however the editor
     try server.handle(
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///main.lish","languageId":"lish","version":1,"text":"(double 5)"}}}
     , memory);
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     try server.handle(
         \\{"jsonrpc":"2.0","id":9,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///main.lish"},"position":{"line":0,"character":1}}}
@@ -1016,10 +1016,10 @@ test "an open document hides its file on disk from the index, however the editor
 }
 
 test "definition jumps a scope ref to its head parameter in the same document" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1031,7 +1031,7 @@ test "definition jumps a scope ref to its head parameter in the same document" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///m.lishmacro","languageId":"lish","version":1,"text":"double x | * :x 2 ;"}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     // Cursor on the "x" of ":x" (line 0, char 14).
     try server.handle(
@@ -1046,10 +1046,10 @@ test "definition jumps a scope ref to its head parameter in the same document" {
 }
 
 test "definition on a builtin returns null" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1061,7 +1061,7 @@ test "definition on a builtin returns null" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///b.lish","languageId":"lish","version":1,"text":"(+ 1 2)"}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     try server.handle(
         \\{"jsonrpc":"2.0","id":11,"method":"textDocument/definition","params":{"textDocument":{"uri":"file:///b.lish"},"position":{"line":0,"character":1}}}
@@ -1138,10 +1138,10 @@ test "a position after an emoji is counted in UTF-16 units" {
 }
 
 test "definition on an unknown document returns null" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1159,10 +1159,10 @@ test "definition on an unknown document returns null" {
 }
 
 test "initialize advertises completionProvider" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
 
@@ -1174,10 +1174,10 @@ test "initialize advertises completionProvider" {
 }
 
 test "completion returns prefix-matching vocabulary items with an edit range" {
-    var out_buf: [64 * 1024]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [64 * 1024]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1189,7 +1189,7 @@ test "completion returns prefix-matching vocabulary items with an edit range" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///c.lish","languageId":"lish","version":1,"text":"(ma"}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     // Cursor after "(ma" (line 0, char 3).
     try server.handle(
@@ -1207,10 +1207,10 @@ test "completion returns prefix-matching vocabulary items with an edit range" {
 }
 
 test "completion after a colon offers in-scope bindings" {
-    var out_buf: [16 * 1024]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [16 * 1024]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1223,7 +1223,7 @@ test "completion after a colon offers in-scope bindings" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///s.lish","languageId":"lish","version":1,"text":"(let total 0 (+ :t)"}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     // Cursor right after ":t" (line 0, char 18).
     try server.handle(
@@ -1237,10 +1237,10 @@ test "completion after a colon offers in-scope bindings" {
 }
 
 test "completion in a config file offers the repl-config ops" {
-    var out_buf: [64 * 1024]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [64 * 1024]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1252,7 +1252,7 @@ test "completion in a config file offers the repl-config ops" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///home/u/.config/lish/config.lish","languageId":"lish","version":1,"text":"(indent"}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     try server.handle(
         \\{"jsonrpc":"2.0","id":18,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///home/u/.config/lish/config.lish"},"position":{"line":0,"character":7}}}
@@ -1261,7 +1261,7 @@ test "completion in a config file offers the repl-config ops" {
     try std.testing.expect(std.mem.find(u8, out_writer.buffered(), "\"label\":\"indent-width\"") != null);
 
     // A second request reuses the config registry built by the first.
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
     try server.handle(
         \\{"jsonrpc":"2.0","id":19,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///home/u/.config/lish/config.lish"},"position":{"line":0,"character":7}}}
     , arena.allocator());
@@ -1269,10 +1269,10 @@ test "completion in a config file offers the repl-config ops" {
 }
 
 test "completion in a normal file does not offer repl-config ops" {
-    var out_buf: [64 * 1024]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [64 * 1024]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1284,7 +1284,7 @@ test "completion in a normal file does not offer repl-config ops" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///proj/script.lish","languageId":"lish","version":1,"text":"(indent"}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     try server.handle(
         \\{"jsonrpc":"2.0","id":19,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///proj/script.lish"},"position":{"line":0,"character":7}}}
@@ -1294,10 +1294,10 @@ test "completion in a normal file does not offer repl-config ops" {
 }
 
 test "signatureHelp reports the active parameter" {
-    var out_buf: [16 * 1024]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [16 * 1024]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1310,7 +1310,7 @@ test "signatureHelp reports the active parameter" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///h.lish","languageId":"lish","version":1,"text":"(clamp 0 10 "}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     try server.handle(
         \\{"jsonrpc":"2.0","id":21,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///h.lish"},"position":{"line":0,"character":12}}}
@@ -1324,10 +1324,10 @@ test "signatureHelp reports the active parameter" {
 }
 
 test "initialize advertises signatureHelpProvider" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
 
@@ -1339,10 +1339,10 @@ test "initialize advertises signatureHelpProvider" {
 }
 
 test "completion inside a comment returns an empty list" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1354,7 +1354,7 @@ test "completion inside a comment returns an empty list" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///d.lish","languageId":"lish","version":1,"text":"# ma"}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     try server.handle(
         \\{"jsonrpc":"2.0","id":16,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///d.lish"},"position":{"line":0,"character":4}}}
@@ -1366,10 +1366,10 @@ test "completion inside a comment returns an empty list" {
 }
 
 test "hover falls back to the workspace index for a user macro" {
-    var out_buf: [8192]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [256]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [8192]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [256]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;
@@ -1384,7 +1384,7 @@ test "hover falls back to the workspace index for a user macro" {
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///main.lish","languageId":"lish","version":1,"text":"(strike foe)"}}}
     , arena.allocator());
 
-    out_writer = std.Io.Writer.fixed(&out_buf);
+    out_writer = std.Io.Writer.fixed(&out_buffer);
 
     // Cursor on "strike" (line 0, char 1) in main.lish.
     try server.handle(
@@ -1399,10 +1399,10 @@ test "hover falls back to the workspace index for a user macro" {
 }
 
 test "didChange on unknown document logs but does not crash" {
-    var out_buf: [4096]u8 = undefined;
-    var out_writer = std.Io.Writer.fixed(&out_buf);
-    var log_buf: [1024]u8 = undefined;
-    var log_writer = std.Io.Writer.fixed(&log_buf);
+    var out_buffer: [4096]u8 = undefined;
+    var out_writer = std.Io.Writer.fixed(&out_buffer);
+    var log_buffer: [1024]u8 = undefined;
+    var log_writer = std.Io.Writer.fixed(&log_buffer);
     var server = Server.init(std.testing.allocator, &out_writer, &log_writer);
     defer server.deinit();
     server.state = .initialized;

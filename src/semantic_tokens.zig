@@ -138,19 +138,19 @@ pub fn deltaEncode(tokens: []const Token, line_table: LineTable, allocator: Allo
     var out: std.ArrayList(u32) = .empty;
     errdefer out.deinit(allocator);
 
-    var prev_line: u32 = 0;
-    var prev_char: u32 = 0;
+    var previous_line: u32 = 0;
+    var previous_character: u32 = 0;
     for (tokens) |token| {
         const position = line_table.position(token.start);
         const length = diagnostics_mod.utf16Length(line_table.source[token.start..token.end]);
 
-        const delta_line = position.line - prev_line;
-        const delta_char = if (delta_line == 0) position.character - prev_char else position.character;
+        const delta_line = position.line - previous_line;
+        const delta_character = if (delta_line == 0) position.character - previous_character else position.character;
 
-        try out.appendSlice(allocator, &.{ delta_line, delta_char, length, token.token_type.code(), token.modifiers });
+        try out.appendSlice(allocator, &.{ delta_line, delta_character, length, token.token_type.code(), token.modifiers });
 
-        prev_line = position.line;
-        prev_char = position.character;
+        previous_line = position.line;
+        previous_character = position.character;
     }
     return out.toOwnedSlice(allocator);
 }
@@ -221,7 +221,7 @@ test "unknown operator reads as a variable" {
     const memory = arena.allocator();
 
     const tokens = try encodeStd("(nope 1)", memory);
-    // "nope" at char 1, len 4: not a known op -> variable (3).
+    // "nope" at char 1, length 4: not a known op -> variable (3).
     try testing.expectEqualSlices(u32, &.{ 0, 1, 4, TokenType.variable.code(), 0 }, tokens[0..5]);
 }
 

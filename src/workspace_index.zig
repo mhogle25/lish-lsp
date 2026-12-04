@@ -23,14 +23,14 @@ const Allocator = std.mem.Allocator;
 const DocumentStore = document_store.DocumentStore;
 
 /// Directory names never descended into during a scan.
-const SKIP_DIRS = [_][]const u8{ "node_modules", ".git", ".zig-cache", "zig-out" };
+const SKIP_DIRECTORIES = [_][]const u8{ "node_modules", ".git", ".zig-cache", "zig-out" };
 /// Maximum directory depth below a root (1 = a direct child).
 const MAX_DEPTH = 16;
 /// Guardrail against pathological trees: stop a root scan after this many entries.
 const MAX_ENTRIES_PER_ROOT = 20_000;
 
 /// Where a macro is defined.
-pub const MacroDef = struct {
+pub const MacroDefinition = struct {
     /// `file://` URI of the defining document.
     uri: []const u8,
     /// Byte span of the header identifier within that document.
@@ -46,7 +46,7 @@ pub const MacroDef = struct {
 
 pub const WorkspaceIndex = struct {
     /// name -> def. Keys, URIs, and signatures are owned by `arena`.
-    map: std.StringHashMapUnmanaged(MacroDef) = .empty,
+    map: std.StringHashMapUnmanaged(MacroDefinition) = .empty,
     arena: std.heap.ArenaAllocator,
 
     pub fn init(allocator: Allocator) WorkspaceIndex {
@@ -63,12 +63,12 @@ pub const WorkspaceIndex = struct {
         self.map = .empty;
     }
 
-    pub fn lookup(self: *const WorkspaceIndex, name: []const u8) ?MacroDef {
+    pub fn lookup(self: *const WorkspaceIndex, name: []const u8) ?MacroDefinition {
         return self.map.get(name);
     }
 
     /// `scratch` holds the throwaway parse and kept strings are duped into the index arena; the first definition of a name wins.
-    pub fn indexSource(self: *WorkspaceIndex, scratch: Allocator, doc_uri: []const u8, source: []const u8) Allocator.Error!void {
+    pub fn indexSource(self: *WorkspaceIndex, scratch: Allocator, document_uri: []const u8, source: []const u8) Allocator.Error!void {
         // WithComments so each macro's leading docstring populates `description`
         // (plain parseMacroModule leaves it empty; see docstringBefore).
         const module = (try lish.macro_parser.parseMacroModuleWithComments(scratch, source)).module;
@@ -88,7 +88,7 @@ pub const WorkspaceIndex = struct {
             if (gop.found_existing) continue;
             gop.key_ptr.* = try arena.dupe(u8, id.name);
             gop.value_ptr.* = .{
-                .uri = try arena.dupe(u8, doc_uri),
+                .uri = try arena.dupe(u8, document_uri),
                 .start = id.position.start,
                 .end = id.position.end,
                 .signature = try renderSignature(arena, id.name, macro),
@@ -99,15 +99,15 @@ pub const WorkspaceIndex = struct {
     }
 
     /// Each document's parse is freed before the next, so peak memory is one document's parse.
-    pub fn indexOpenDocs(self: *WorkspaceIndex, gpa: Allocator, store: *DocumentStore) Allocator.Error!void {
+    pub fn indexOpenDocuments(self: *WorkspaceIndex, gpa: Allocator, store: *DocumentStore) Allocator.Error!void {
         var transient = std.heap.ArenaAllocator.init(gpa);
         defer transient.deinit();
 
         var iterator = store.map.iterator();
         while (iterator.next()) |entry| {
-            const doc_uri = entry.key_ptr.*;
-            if (!std.mem.endsWith(u8, doc_uri, lish.MACRO_EXTENSION)) continue;
-            try self.indexSource(transient.allocator(), doc_uri, entry.value_ptr.text);
+            const document_uri = entry.key_ptr.*;
+            if (!std.mem.endsWith(u8, document_uri, lish.MACRO_EXTENSION)) continue;
+            try self.indexSource(transient.allocator(), document_uri, entry.value_ptr.text);
             _ = transient.reset(.retain_capacity);
         }
     }
@@ -126,10 +126,10 @@ pub const WorkspaceIndex = struct {
 
         var iterator = store.map.iterator();
         while (iterator.next()) |entry| {
-            const doc_uri = entry.key_ptr.*;
-            if (!std.mem.endsWith(u8, doc_uri, lish.MACRO_EXTENSION)) continue;
-            try self.indexSource(transient.allocator(), doc_uri, entry.value_ptr.text);
-            try open_uris.put(gpa, doc_uri, {});
+            const document_uri = entry.key_ptr.*;
+            if (!std.mem.endsWith(u8, document_uri, lish.MACRO_EXTENSION)) continue;
+            try self.indexSource(transient.allocator(), document_uri, entry.value_ptr.text);
+            try open_uris.put(gpa, document_uri, {});
             _ = transient.reset(.retain_capacity);
         }
 
@@ -172,7 +172,7 @@ pub const WorkspaceIndex = struct {
 
             switch (entry.kind) {
                 .directory => {
-                    if (shouldSkipDir(entry.basename)) continue;
+                    if (shouldSkipDirectory(entry.basename)) continue;
                     if (entry.depth() >= MAX_DEPTH) {
                         too_deep += 1;
                         continue;
@@ -208,9 +208,9 @@ pub const WorkspaceIndex = struct {
     }
 };
 
-fn shouldSkipDir(basename: []const u8) bool {
+fn shouldSkipDirectory(basename: []const u8) bool {
     if (basename.len > 0 and basename[0] == '.') return true;
-    for (SKIP_DIRS) |skip| {
+    for (SKIP_DIRECTORIES) |skip| {
         if (std.mem.eql(u8, basename, skip)) return true;
     }
     return false;
@@ -313,7 +313,7 @@ test "clear empties the index" {
     try testing.expect(index.lookup("foo") == null);
 }
 
-test "indexOpenDocs indexes only .lishmacro documents from the store" {
+test "indexOpenDocuments indexes only .lishmacro documents from the store" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const memory = arena.allocator();
@@ -325,7 +325,7 @@ test "indexOpenDocs indexes only .lishmacro documents from the store" {
 
     var index = WorkspaceIndex.init(testing.allocator);
     defer index.deinit();
-    try index.indexOpenDocs(memory, &store);
+    try index.indexOpenDocuments(memory, &store);
 
     try testing.expect(index.lookup("indoc") != null);
 }

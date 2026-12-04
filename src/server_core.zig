@@ -394,7 +394,7 @@ fn addRootFromUri(allocator: std.mem.Allocator, roots: *std.ArrayList([]const u8
     try roots.append(allocator, path);
 }
 
-/// Explicit `specs` first, then each root's project file; the first to register a name wins, and builtins always win.
+/// Explicit `specifications` first, then each root's project file; the first to register a name wins, and builtins always win.
 pub fn loadVocabularies(
     name: []const u8,
     project_file: []const u8,
@@ -402,7 +402,7 @@ pub fn loadVocabularies(
     log: *std.Io.Writer,
     allocator: std.mem.Allocator,
     registry: *LishRegistry,
-    specs: []const []const u8,
+    specifications: []const []const u8,
     roots: []const []const u8,
 ) std.mem.Allocator.Error!usize {
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -411,9 +411,9 @@ pub fn loadVocabularies(
     var total: usize = 0;
 
     // 1. Explicit setting: a missing path is a misconfiguration worth logging.
-    for (specs) |spec| {
-        const path = (try resolveVocabularyPath(scratch, roots, spec)) orelse {
-            logLine(log, "{s}: cannot resolve vocabulary path '{s}' (no workspace root)\n", .{ name, spec });
+    for (specifications) |specification| {
+        const path = (try resolveVocabularyPath(scratch, roots, specification)) orelse {
+            logLine(log, "{s}: cannot resolve vocabulary path '{s}' (no workspace root)\n", .{ name, specification });
             continue;
         };
         total += try mergeVocabularyFile(name, io, log, registry, scratch, path, true);
@@ -522,28 +522,28 @@ fn jsonTokenEndingAt(scratch: std.mem.Allocator, source: []const u8, end: usize)
 }
 
 /// A string or an array of strings; anything else is ignored.
-pub fn collectVocabularySpecs(allocator: std.mem.Allocator, specs: *std.ArrayList([]const u8), params: ?std.json.Value) !void {
+pub fn collectVocabularySpecifications(allocator: std.mem.Allocator, specifications: *std.ArrayList([]const u8), params: ?std.json.Value) !void {
     const options = objectField(asObject(params) orelse return, "initializationOptions") orelse return;
     switch (options.get("vocabulary") orelse return) {
-        .string => |spec| try appendSpec(allocator, specs, spec),
+        .string => |specification| try appendSpecification(allocator, specifications, specification),
         .array => |array| for (array.items) |item| switch (item) {
-            .string => |spec| try appendSpec(allocator, specs, spec),
+            .string => |specification| try appendSpecification(allocator, specifications, specification),
             else => {},
         },
         else => {},
     }
 }
 
-fn appendSpec(allocator: std.mem.Allocator, specs: *std.ArrayList([]const u8), spec: []const u8) !void {
-    if (spec.len == 0) return;
-    try specs.append(allocator, try allocator.dupe(u8, spec));
+fn appendSpecification(allocator: std.mem.Allocator, specifications: *std.ArrayList([]const u8), specification: []const u8) !void {
+    if (specification.len == 0) return;
+    try specifications.append(allocator, try allocator.dupe(u8, specification));
 }
 
 /// As-is if absolute, else joined onto the first workspace root; null when relative with no root.
-pub fn resolveVocabularyPath(alloc: std.mem.Allocator, roots: []const []const u8, spec: []const u8) !?[]const u8 {
-    if (std.Io.Dir.path.isAbsolute(spec)) return try alloc.dupe(u8, spec);
+pub fn resolveVocabularyPath(allocator: std.mem.Allocator, roots: []const []const u8, specification: []const u8) !?[]const u8 {
+    if (std.Io.Dir.path.isAbsolute(specification)) return try allocator.dupe(u8, specification);
     if (roots.len == 0) return null;
-    return try std.Io.Dir.path.join(alloc, &.{ roots[0], spec });
+    return try std.Io.Dir.path.join(allocator, &.{ roots[0], specification });
 }
 
 const lsp = @import("lsp_types.zig");
@@ -642,7 +642,7 @@ test "mergeVocabularyFile merges a file's ops or fails with OutOfMemory, never a
         var fail_once = lish.fail_once.FailOnceAllocator.init(std.testing.allocator, std.math.maxInt(usize));
         var registry = try LishRegistry.init(fail_once.allocator());
         defer registry.deinit();
-        fail_once.fail_index = fail_once.alloc_index + fail_index;
+        fail_once.fail_index = fail_once.allocation_index + fail_index;
 
         var log = std.Io.Writer.fixed(&log_buffer);
         var arena = std.heap.ArenaAllocator.init(fail_once.allocator());

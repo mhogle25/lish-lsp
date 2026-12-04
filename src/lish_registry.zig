@@ -60,7 +60,7 @@ fn classifyOp(op: Operation) OperatorClass {
     return .function;
 }
 
-fn vocabularyNoop(args: lish.Args) lish.exec.ExecError!?lish.Value {
+fn vocabularyNoop(args: lish.Args) lish.exec.ExecutionError!?lish.Value {
     // Host vocabulary ops are metadata only: the server reads them and never runs them.
     _ = args;
     return null;

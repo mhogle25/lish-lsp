@@ -38,9 +38,9 @@ pub fn completionList(allocator: Allocator, items: []const completion.Item, rang
 }
 
 /// `source` labels the producing server ("lish", "folio").
-pub fn diagnostics(allocator: Allocator, diags: []const diagnostics_mod.Diagnostic, line_table: diagnostics_mod.LineTable, source: []const u8) ![]const lsp.Diagnostic {
-    const list = try allocator.alloc(lsp.Diagnostic, diags.len);
-    for (diags, list) |diagnostic, *entry| entry.* = .{
+pub fn diagnostics(allocator: Allocator, collected: []const diagnostics_mod.Diagnostic, line_table: diagnostics_mod.LineTable, source: []const u8) ![]const lsp.Diagnostic {
+    const list = try allocator.alloc(lsp.Diagnostic, collected.len);
+    for (collected, list) |diagnostic, *entry| entry.* = .{
         .range = .{ .start = line_table.position(diagnostic.start_byte), .end = line_table.position(diagnostic.end_byte) },
         .severity = @backingInt(diagnostic.severity),
         .source = source,
@@ -107,11 +107,11 @@ test "diagnostics encodes each range, severity, and source" {
     defer arena.deinit();
     const source = "ab\ncd";
     const line_table = try diagnostics_mod.LineTable.build(source, arena.allocator());
-    const diags = [_]diagnostics_mod.Diagnostic{.{ .start_byte = 1, .end_byte = 4, .severity = .warning, .message = "spans a line" }};
+    const collected = [_]diagnostics_mod.Diagnostic{.{ .start_byte = 1, .end_byte = 4, .severity = .warning, .message = "spans a line" }};
     var buffer: [256]u8 = undefined;
     try testing.expectEqualStrings(
         "[{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":1,\"character\":1}},\"severity\":2,\"source\":\"lish\",\"message\":\"spans a line\"}]",
-        try jsonOf(&buffer, try diagnostics(arena.allocator(), &diags, line_table, "lish")),
+        try jsonOf(&buffer, try diagnostics(arena.allocator(), &collected, line_table, "lish")),
     );
 }
 

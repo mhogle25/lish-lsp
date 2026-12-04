@@ -37,21 +37,21 @@ pub fn collect(node: *const AstNode, out: *std.ArrayList(Diagnostic), allocator:
             .severity = .err,
             .message = problem.message,
         }),
-        .expression => |expr| {
-            if (expr.open_err) |open_problem| try out.append(allocator, .{
+        .expression => |expression| {
+            if (expression.open_err) |open_problem| try out.append(allocator, .{
                 .start_byte = open_problem.position.start,
                 .end_byte = open_problem.position.end,
                 .severity = .err,
                 .message = open_problem.message,
             });
-            if (expr.close_err) |close_problem| try out.append(allocator, .{
+            if (expression.close_err) |close_problem| try out.append(allocator, .{
                 .start_byte = close_problem.position.start,
                 .end_byte = close_problem.position.end,
                 .severity = .err,
                 .message = close_problem.message,
             });
-            try collect(expr.id, out, allocator);
-            for (expr.args) |arg| try collect(arg, out, allocator);
+            try collect(expression.id, out, allocator);
+            for (expression.args) |arg| try collect(arg, out, allocator);
         },
         .scope_thunk => |id| try collect(id, out, allocator),
         .value_literal => {},
@@ -212,10 +212,10 @@ test "collect finds top-level syntax error" {
     const memory = arena.allocator();
 
     const root = try lish.parser.parse(memory, "(+ 1 2");
-    var diags: std.ArrayList(Diagnostic) = .empty;
-    try collect(root, &diags, memory);
+    var diagnostics: std.ArrayList(Diagnostic) = .empty;
+    try collect(root, &diagnostics, memory);
 
-    try std.testing.expect(diags.items.len >= 1);
+    try std.testing.expect(diagnostics.items.len >= 1);
 }
 
 test "collect finds bracket errors on expressions" {
@@ -224,10 +224,10 @@ test "collect finds bracket errors on expressions" {
     const memory = arena.allocator();
 
     const root = try lish.parser.parse(memory, "+ 1 2)");
-    var diags: std.ArrayList(Diagnostic) = .empty;
-    try collect(root, &diags, memory);
+    var diagnostics: std.ArrayList(Diagnostic) = .empty;
+    try collect(root, &diagnostics, memory);
 
-    try std.testing.expect(diags.items.len >= 1);
+    try std.testing.expect(diagnostics.items.len >= 1);
 }
 
 test "collect finds nothing for valid input" {
@@ -236,10 +236,10 @@ test "collect finds nothing for valid input" {
     const memory = arena.allocator();
 
     const root = try lish.parser.parse(memory, "(+ 1 2)");
-    var diags: std.ArrayList(Diagnostic) = .empty;
-    try collect(root, &diags, memory);
+    var diagnostics: std.ArrayList(Diagnostic) = .empty;
+    try collect(root, &diagnostics, memory);
 
-    try std.testing.expectEqual(@as(usize, 0), diags.items.len);
+    try std.testing.expectEqual(@as(usize, 0), diagnostics.items.len);
 }
 
 test "collectMacro finds a malformed-head error" {
@@ -249,9 +249,9 @@ test "collectMacro finds a malformed-head error" {
 
     // A bare `~` with no parameter name is a head error.
     const module = try lish.macro_parser.parseMacroModule(memory, "foo ~ | :foo ;");
-    var diags: std.ArrayList(Diagnostic) = .empty;
-    try collectMacro(module, &diags, memory);
-    try std.testing.expect(diags.items.len >= 1);
+    var diagnostics: std.ArrayList(Diagnostic) = .empty;
+    try collectMacro(module, &diagnostics, memory);
+    try std.testing.expect(diagnostics.items.len >= 1);
 }
 
 test "collectMacro finds a body error" {
@@ -261,9 +261,9 @@ test "collectMacro finds a body error" {
 
     // Unbalanced bracket inside the body.
     const module = try lish.macro_parser.parseMacroModule(memory, "foo x | (+ :x 1 ;");
-    var diags: std.ArrayList(Diagnostic) = .empty;
-    try collectMacro(module, &diags, memory);
-    try std.testing.expect(diags.items.len >= 1);
+    var diagnostics: std.ArrayList(Diagnostic) = .empty;
+    try collectMacro(module, &diagnostics, memory);
+    try std.testing.expect(diagnostics.items.len >= 1);
 }
 
 test "collectMacro finds nothing for a valid module" {
@@ -272,9 +272,9 @@ test "collectMacro finds nothing for a valid module" {
     const memory = arena.allocator();
 
     const module = try lish.macro_parser.parseMacroModule(memory, "double x | * :x 2 ;");
-    var diags: std.ArrayList(Diagnostic) = .empty;
-    try collectMacro(module, &diags, memory);
-    try std.testing.expectEqual(@as(usize, 0), diags.items.len);
+    var diagnostics: std.ArrayList(Diagnostic) = .empty;
+    try collectMacro(module, &diagnostics, memory);
+    try std.testing.expectEqual(@as(usize, 0), diagnostics.items.len);
 }
 
 test "LineTable maps byte offsets correctly" {

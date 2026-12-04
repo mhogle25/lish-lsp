@@ -98,21 +98,21 @@ fn findCall(node: *const AstNode, cursor: u32, registry: *const LishRegistry) ?C
     if (!containsCursor(node, cursor)) return null;
 
     switch (node.body) {
-        .expression => |expr| {
+        .expression => |expression| {
             // Prefer the innermost call: recurse into the argument holding the
             // cursor, then into the id (a parenthesized call sits in the id slot
             // of its enclosing top-level/single-term expression).
-            if (argIndexAt(expr.args, cursor)) |i| {
-                if (findCall(expr.args[i], cursor, registry)) |deeper| return deeper;
+            if (argIndexAt(expression.args, cursor)) |i| {
+                if (findCall(expression.args[i], cursor, registry)) |deeper| return deeper;
             }
-            if (containsCursor(expr.id, cursor)) {
-                if (findCall(expr.id, cursor, registry)) |deeper| return deeper;
+            if (containsCursor(expression.id, cursor)) {
+                if (findCall(expression.id, cursor, registry)) |deeper| return deeper;
             }
             // This call applies once the cursor is past the op name (in the args).
-            if (cursor > expr.id.position.end) {
-                if (ast_walk.callName(expr.id)) |name| {
+            if (cursor > expression.id.position.end) {
+                if (ast_walk.callName(expression.id)) |name| {
                     if (definitionOf(registry, name)) |definition| {
-                        return .{ .name = name, .definition = definition, .active = activeParam(expr.args, cursor) };
+                        return .{ .name = name, .definition = definition, .active = activeParam(expression.args, cursor) };
                     }
                 }
             }

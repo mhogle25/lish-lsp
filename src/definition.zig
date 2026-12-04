@@ -49,11 +49,11 @@ pub fn defineExpression(
     return .{ .uri = definition.uri, .start = definition.start, .end = definition.end };
 }
 
-/// `doc_uri` is this document's own URI, for jumps within it (a parameter or a sibling macro).
+/// `document_uri` is this document's own URI, for jumps within it (a parameter or a sibling macro).
 pub fn defineMacro(
     source: []const u8,
     cursor: u32,
-    doc_uri: []const u8,
+    document_uri: []const u8,
     index: *const WorkspaceIndex,
     allocator: Allocator,
 ) Allocator.Error!?Location {
@@ -79,7 +79,7 @@ pub fn defineMacro(
         }
 
         if (!contains(macro.body.position, cursor)) continue;
-        return resolveInBody(macro, module, cursor, doc_uri, index);
+        return resolveInBody(macro, module, cursor, document_uri, index);
     }
     return null;
 }
@@ -88,20 +88,20 @@ fn resolveInBody(
     macro: lish.macro_parser.AstMacro,
     module: lish.macro_parser.AstMacroModule,
     cursor: u32,
-    doc_uri: []const u8,
+    document_uri: []const u8,
     index: *const WorkspaceIndex,
 ) ?Location {
     // A scope reference (`:x`) points at the head parameter it names. An
     // unmatched name is an outer binding or unbound: nothing static to resolve.
-    if (ast_walk.scopeRefAt(macro.body, cursor)) |ref| {
-        const name = ast_walk.bareIdentifierName(ref) orelse return null;
+    if (ast_walk.scopeReferenceAt(macro.body, cursor)) |reference| {
+        const name = ast_walk.bareIdentifierName(reference) orelse return null;
         for (macro.parameters) |param_node| {
             const param = switch (param_node) {
                 .valid => |param| param,
                 .err => continue,
             };
             if (std.mem.eql(u8, param.id, name))
-                return .{ .uri = doc_uri, .start = param.position.start, .end = param.position.end };
+                return .{ .uri = document_uri, .start = param.position.start, .end = param.position.end };
         }
         return null;
     }
@@ -111,7 +111,7 @@ fn resolveInBody(
     const name = (ast_walk.nameAt(macro.body, cursor) orelse return null).name;
 
     if (siblingMacro(module, name)) |position|
-        return .{ .uri = doc_uri, .start = position.start, .end = position.end };
+        return .{ .uri = document_uri, .start = position.start, .end = position.end };
     if (index.lookup(name)) |definition|
         return .{ .uri = definition.uri, .start = definition.start, .end = definition.end };
     return null;
@@ -141,9 +141,9 @@ fn contains(position: Position, byte: u32) bool {
 
 const testing = std.testing;
 
-fn indexWith(arena: Allocator, def_uri: []const u8, source: []const u8) !WorkspaceIndex {
+fn indexWith(arena: Allocator, definition_uri: []const u8, source: []const u8) !WorkspaceIndex {
     var index = WorkspaceIndex.init(testing.allocator);
-    try index.indexSource(arena, def_uri, source);
+    try index.indexSource(arena, definition_uri, source);
     return index;
 }
 
@@ -208,8 +208,8 @@ test "defineMacro jumps a scope ref to its head parameter" {
 
     // "double x | * :x 2 ;": param "x" at byte 7; ":x" body ref names it.
     const source = "double x | * :x 2 ;";
-    const ref_byte: u32 = @intCast(std.mem.find(u8, source, ":x").? + 1); // on the "x"
-    const location = (try defineMacro(source, ref_byte, "file:///m.lishmacro", &index, memory)) orelse return error.NoDef;
+    const reference_byte: u32 = @intCast(std.mem.find(u8, source, ":x").? + 1); // on the "x"
+    const location = (try defineMacro(source, reference_byte, "file:///m.lishmacro", &index, memory)) orelse return error.NoDef;
     try testing.expectEqualStrings("file:///m.lishmacro", location.uri);
     try testing.expectEqual(@as(u32, 7), location.start); // the head "x"
     try testing.expectEqual(@as(u32, 8), location.end);
@@ -294,8 +294,8 @@ test "defineMacro returns null for a scope ref with no matching parameter" {
 
     // ":outer" names no head parameter (it would be an outer binding at runtime).
     const source = "double x | :outer ;";
-    const ref_byte: u32 = @intCast(std.mem.find(u8, source, "outer").?);
-    try testing.expect((try defineMacro(source, ref_byte, "file:///m.lishmacro", &index, memory)) == null);
+    const reference_byte: u32 = @intCast(std.mem.find(u8, source, "outer").?);
+    try testing.expect((try defineMacro(source, reference_byte, "file:///m.lishmacro", &index, memory)) == null);
 }
 
 test "a quoted macro call jumps to its definition, in an expression and in a macro body" {
