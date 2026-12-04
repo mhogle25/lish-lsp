@@ -164,11 +164,11 @@ test "active parameter advances with the cursor" {
     defer arena.deinit();
     const memory = arena.allocator();
 
-    // "(clamp 0 10 )": `clamp v lo hi`; cursor in the third argument slot.
+    // "(clamp 0 10 )": `clamp x low high`; cursor in the third argument slot.
     const source = "(clamp 0 10 ";
     const help = (try helpAt(source, @intCast(source.len), memory)) orelse return error.NoHelp;
-    try testing.expectEqualStrings("clamp v lo hi", help.label);
-    try testing.expectEqual(@as(u32, 2), help.active); // on "hi"
+    try testing.expectEqualStrings("clamp x low high", help.label);
+    try testing.expectEqual(@as(u32, 2), help.active); // on "high"
 }
 
 test "first parameter right after the op name" {
@@ -187,11 +187,11 @@ test "innermost call wins" {
     defer arena.deinit();
     const memory = arena.allocator();
 
-    // "(+ 1 (clamp 0 ": cursor inside the inner clamp call (`clamp v lo hi`).
+    // "(+ 1 (clamp 0 ": cursor inside the inner clamp call (`clamp x low high`).
     const source = "(+ 1 (clamp 0 ";
     const help = (try helpAt(source, @intCast(source.len), memory)) orelse return error.NoHelp;
-    try testing.expectEqualStrings("clamp v lo hi", help.label);
-    try testing.expectEqual(@as(u32, 1), help.active); // on "lo"
+    try testing.expectEqualStrings("clamp x low high", help.label);
+    try testing.expectEqual(@as(u32, 1), help.active); // on "low"
 }
 
 test "variadic parameter stays highlighted past the named ones" {
@@ -226,7 +226,7 @@ test "help stays on a call closed by the wrong bracket while the cursor sits in 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const help = (try helpAt("(f (clamp 0 10 ]  3)", 17, arena.allocator())) orelse return error.NoHelp;
-    try testing.expectEqualStrings("clamp v lo hi", help.label);
+    try testing.expectEqualStrings("clamp x low high", help.label);
     try testing.expectEqual(@as(u32, 2), help.active);
 }
 
@@ -240,7 +240,7 @@ test "in a macro module, help comes from the macro whose body holds the cursor" 
     const source = "first x | + :x 1 ;\nsecond y | clamp :y 0 1 ;";
     const cursor: u32 = @intCast((std.mem.find(u8, source, ":y 0") orelse return error.TestPieceMissing) + 3);
     const help = (try at(source, cursor, &registry, .macro, memory)) orelse return error.NoHelp;
-    try testing.expectEqualStrings("clamp v lo hi", help.label);
+    try testing.expectEqualStrings("clamp x low high", help.label);
     try testing.expectEqual(@as(u32, 1), help.active);
 }
 
@@ -274,7 +274,7 @@ test "findCall returns the macro it matched" {
     try testing.expect(call.definition == .macro);
     try testing.expectEqual(registry.registry.getMacro("clamp").?, call.definition.macro);
     const help = (try at(source, @intCast(source.len), &registry, .expression, memory)) orelse return error.NoHelp;
-    try testing.expectEqualStrings("clamp v lo hi", help.label);
+    try testing.expectEqualStrings("clamp x low high", help.label);
 }
 
 test "a quoted call name gets its signature help" {

@@ -236,11 +236,11 @@ pub const LishRegistry = struct {
     pub const Candidate = struct {
         name: []const u8,
         class: OperatorClass,
-        /// Call signature, e.g. `clamp lo hi x`.
+        /// Call signature, e.g. `clamp x low high`.
         detail: []const u8,
         /// One-line summary; empty for macros (which carry none).
         documentation: []const u8,
-        /// LSP snippet body, e.g. `clamp ${1:lo} ${2:hi} ${3:x}`.
+        /// LSP snippet body, e.g. `clamp ${1:x} ${2:low} ${3:high}`.
         snippet: []const u8,
     };
 

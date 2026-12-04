@@ -36,7 +36,7 @@ pub const MacroDefinition = struct {
     /// Byte span of the header identifier within that document.
     start: u32,
     end: u32,
-    /// Call signature rendered from the head, e.g. `clamp lo hi x`.
+    /// Call signature rendered from the head, e.g. `clamp x low high`.
     signature: []const u8,
     /// LSP completion snippet, e.g. `clamp ${1:lo} ${2:hi} ${3:x}`.
     snippet: []const u8,

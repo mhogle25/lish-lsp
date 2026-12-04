@@ -1305,7 +1305,7 @@ test "signatureHelp reports the active parameter" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
-    // "(clamp 0 10 ": `clamp v lo hi`, cursor in the third arg slot.
+    // "(clamp 0 10 ": `clamp x low high`, cursor in the third arg slot.
     try server.handle(
         \\{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///h.lish","languageId":"lish","version":1,"text":"(clamp 0 10 "}}}
     , arena.allocator());
@@ -1318,9 +1318,9 @@ test "signatureHelp reports the active parameter" {
 
     const out = out_writer.buffered();
     try std.testing.expect(std.mem.find(u8, out, "\"id\":21") != null);
-    try std.testing.expect(std.mem.find(u8, out, "\"label\":\"clamp v lo hi\"") != null);
+    try std.testing.expect(std.mem.find(u8, out, "\"label\":\"clamp x low high\"") != null);
     try std.testing.expect(std.mem.find(u8, out, "\"activeParameter\":2") != null);
-    try std.testing.expect(std.mem.find(u8, out, "\"label\":\"hi\"") != null);
+    try std.testing.expect(std.mem.find(u8, out, "\"label\":\"high\"") != null);
 }
 
 test "initialize advertises signatureHelpProvider" {
