@@ -333,8 +333,8 @@ test "hover on a quoted call name shows that op; a quoted argument is only text"
     var registry = try LishRegistry.init(memory);
     defer registry.deinit();
     _ = try registry.loadVocabulary(
-        \\[ { "name": "two words", "description": "spaced", "returns": "any",
-        \\    "params": [ { "name": "x", "type": "any", "role": "value", "arity": "single" } ] } ]
+        \\[ { "name": "two words", "description": "spaced",
+        \\    "params": [ { "name": "x", "role": "value", "arity": "single" } ] } ]
     , null);
 
     const hover = (try hoverAt("(\"two words\" 5)", 3, &registry, null, memory)) orelse return error.NoHover;

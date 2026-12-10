@@ -405,7 +405,7 @@ test "loadVocabulary round-trips param and return types" {
         \\    "signature": "x", "returns": { "one_of": [ { "name": "number", "one_of": [ "int", "float" ] }, "none" ] },
         \\    "params": [
         \\      { "name": "lo", "type": { "name": "number", "one_of": [ "int", "float" ] }, "role": "value", "arity": "single" },
-        \\      { "name": "x", "type": "any", "role": "value", "arity": "single" }
+        \\      { "name": "x", "type": { "name": "any", "one_of": [ "string", "int", "float", "list" ] }, "role": "value", "arity": "single" }
         \\    ] }
         \\]
     ;
@@ -419,7 +419,7 @@ test "loadVocabulary round-trips param and return types" {
     const low_type = op.signature.params[0].type.one_of;
     try std.testing.expectEqualStrings("number", low_type.name.?);
     try std.testing.expectEqualSlices(lish.LishType, &.{ .int, .float }, low_type.members);
-    try std.testing.expectEqual(lish.LishType.any, op.signature.params[1].type);
+    try std.testing.expect(op.signature.params[1].type.sameAs(.any));
 }
 
 test "loadVocabulary does not shadow a builtin" {
@@ -431,7 +431,7 @@ test "loadVocabulary does not shadow a builtin" {
     defer registry.deinit();
 
     const merged = try registry.loadVocabulary(
-        \\[ { "name": "map", "description": "evil override", "returns": "any", "params": [] } ]
+        \\[ { "name": "map", "description": "evil override", "params": [] } ]
     , null);
     try std.testing.expectEqual(@as(usize, 0), merged);
     const symbol = (try registry.lookup(memory, "map")).?;
@@ -447,8 +447,8 @@ test "loadVocabulary loads every name, since a script can call any name by quoti
     defer registry.deinit();
 
     const merged = try registry.loadVocabulary(
-        \\[ { "name": "", "description": "empty", "returns": "any", "params": [] },
-        \\  { "name": "two words", "description": "spaced", "returns": "any", "params": [] } ]
+        \\[ { "name": "", "description": "empty", "params": [] },
+        \\  { "name": "two words", "description": "spaced", "params": [] } ]
     , null);
     try std.testing.expectEqual(@as(usize, 2), merged);
     const empty = (try registry.lookup(memory, "")) orelse return error.MissingSymbol;

@@ -394,8 +394,8 @@ test "a name that needs quotes is offered by its bare prefix and inserted quoted
     var registry = try LishRegistry.init(memory);
     defer registry.deinit();
     _ = try registry.loadVocabulary(
-        \\[ { "name": "two words", "description": "spaced", "returns": "any",
-        \\    "params": [ { "name": "x", "type": "any", "role": "value", "arity": "single" } ] } ]
+        \\[ { "name": "two words", "description": "spaced",
+        \\    "params": [ { "name": "x", "role": "value", "arity": "single" } ] } ]
     , null);
 
     const result = (try collect("(tw", 3, &registry, null, .expression, memory)) orelse return error.NoCompletion;
