@@ -402,9 +402,9 @@ test "loadVocabulary round-trips param and return types" {
     const json =
         \\[
         \\  { "name": "clampish", "category": "host", "description": "Clamp.",
-        \\    "signature": "x", "returns": { "one_of": [ "number", "none" ] },
+        \\    "signature": "x", "returns": { "one_of": [ { "name": "number", "one_of": [ "int", "float" ] }, "none" ] },
         \\    "params": [
-        \\      { "name": "lo", "type": "number", "role": "value", "arity": "single" },
+        \\      { "name": "lo", "type": { "name": "number", "one_of": [ "int", "float" ] }, "role": "value", "arity": "single" },
         \\      { "name": "x", "type": "any", "role": "value", "arity": "single" }
         \\    ] }
         \\]
@@ -416,7 +416,9 @@ test "loadVocabulary round-trips param and return types" {
     try std.testing.expectEqualStrings("clampish lo:number x -> number|$none", symbol.signature);
 
     const op = registry.registry.getOperation("clampish").?;
-    try std.testing.expectEqual(lish.LishType.number, op.signature.params[0].type);
+    const low_type = op.signature.params[0].type.one_of;
+    try std.testing.expectEqualStrings("number", low_type.name.?);
+    try std.testing.expectEqualSlices(lish.LishType, &.{ .int, .float }, low_type.members);
     try std.testing.expectEqual(lish.LishType.any, op.signature.params[1].type);
 }
 
