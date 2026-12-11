@@ -365,7 +365,7 @@ test "loadVocabulary merges host ops with structured param roles" {
     const json =
         \\[
         \\  { "name": "each", "category": "host", "description": "Iterate.",
-        \\    "signature": "each item list body -> $none", "returns": "none",
+        \\    "signature": "each item list body -> none", "returns": "none",
         \\    "params": [
         \\      { "name": "item", "role": "binding", "arity": "single" },
         \\      { "name": "list", "role": "value", "arity": "single" },
@@ -381,7 +381,7 @@ test "loadVocabulary merges host ops with structured param roles" {
 
     // Hover re-renders the signature from the structured params + description.
     const symbol = (try registry.lookup(memory, "each")) orelse return error.MissingSymbol;
-    try std.testing.expectEqualStrings("each item list body -> $none", symbol.signature);
+    try std.testing.expectEqualStrings("each item list body -> none", symbol.signature);
     try std.testing.expectEqualStrings("Iterate.", symbol.description);
 
     // The fidelity point: param roles survive, so scope/binding analysis works.
@@ -413,7 +413,7 @@ test "loadVocabulary round-trips param and return types" {
 
     // Structured types survive the dump -> parse -> render round-trip.
     const symbol = (try registry.lookup(memory, "clampish")) orelse return error.MissingSymbol;
-    try std.testing.expectEqualStrings("clampish lo:number x -> number|$none", symbol.signature);
+    try std.testing.expectEqualStrings("clampish lo:number x -> number|none", symbol.signature);
 
     const op = registry.registry.getOperation("clampish").?;
     const low_type = op.signature.params[0].type.one_of;
