@@ -68,7 +68,7 @@ pub fn at(
 
 fn renderOperation(allocator: Allocator, op: Operation, name: []const u8) Allocator.Error!Rendered {
     var label: std.Io.Writer.Allocating = .init(allocator);
-    op.signature.render(&label.writer, name) catch return error.OutOfMemory;
+    op.signature.render(&label.writer, name, allocator) catch return error.OutOfMemory;
     const params = try allocator.alloc([]const u8, op.signature.params.len);
     for (op.signature.params, 0..) |param, i| params[i] = param.name;
     return .{ .label = label.written(), .params = params };

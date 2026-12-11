@@ -101,7 +101,7 @@ fn childOf(allocator: Allocator, shared: *const Registry) Registry {
 fn renderSignature(allocator: Allocator, op: Operation, name: []const u8) Allocator.Error![]const u8 {
     var signature: std.Io.Writer.Allocating = .init(allocator);
     // The only way writing into an allocating buffer fails is running out of memory.
-    op.signature.render(&signature.writer, name) catch return error.OutOfMemory;
+    op.signature.render(&signature.writer, name, allocator) catch return error.OutOfMemory;
     return signature.written();
 }
 
@@ -419,7 +419,7 @@ test "loadVocabulary round-trips param and return types" {
     const low_type = op.signature.params[0].type.one_of;
     try std.testing.expectEqualStrings("number", low_type.name.?);
     try std.testing.expectEqualSlices(lish.LishType, &.{ .int, .float }, low_type.members);
-    try std.testing.expect(op.signature.params[1].type.sameAs(.any));
+    try std.testing.expect(try op.signature.params[1].type.sameAs(.any, std.testing.allocator));
 }
 
 test "loadVocabulary does not shadow a builtin" {
@@ -516,7 +516,7 @@ test "loadVocabulary keeps its strings after the file's bytes are gone" {
     var registry = try LishRegistry.init(arena.allocator());
     defer registry.deinit();
 
-    const bytes = try std.testing.allocator.dupe(u8, "[{\"name\":\"each\",\"category\":\"host\",\"description\":\"Iterate.\",\"returns\":{\"literal\":\"done\"},\"params\":[{\"name\":\"item\",\"role\":\"binding\"}]}]");
+    const bytes = try std.testing.allocator.dupe(u8, "[{\"name\":\"each\",\"category\":\"host\",\"description\":\"Iterate.\",\"returns\":{\"literal\":{\"string\":\"done\"}},\"params\":[{\"name\":\"item\",\"role\":\"binding\"}]}]");
     _ = try registry.loadVocabulary(bytes, null);
     @memset(bytes, 'x');
     std.testing.allocator.free(bytes);
@@ -525,7 +525,7 @@ test "loadVocabulary keeps its strings after the file's bytes are gone" {
     try std.testing.expectEqualStrings("host", op.category orelse "");
     try std.testing.expectEqualStrings("Iterate.", op.description);
     try std.testing.expectEqualStrings("item", op.signature.params[0].name);
-    try std.testing.expectEqualStrings("done", op.signature.returns.literal);
+    try std.testing.expectEqualStrings("done", op.signature.returns.literal.string);
     try std.testing.expect(registry.registry.getOperation("each") != null);
 }
 
